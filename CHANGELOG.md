@@ -1,5 +1,13 @@
 # Changelog
 
+## [1.2.4-2] - 2026-12-08
+
+### Security
+- Fixed RUSTSEC advisories in direct dependencies by raising the minimum versions: `serde_json` 1.0.157 (RUSTSEC-2026-0650, RUSTSEC-2026-0649, RUSTSEC-2026-0659) and `url` 2.5.9 (RUSTSEC-2026-0592).
+
+### Dependencies
+- Semver-compatible lockfile refresh, including `anyhow` 1.0.105, `clap` 4.6.10, `rmcp` 3.12.1, `jmap-client` 0.4.5 and `pin-project-lite` 0.2.19 (replacing a yanked release).
+
 ## [1.2.4-1] - 2026-12-08
 
 Targets Stalwart 1.2.4. Object shapes were checked against the Stalwart v1.2.4 source; the new calls were verified live against Stalwart 1.2.4 (`mail_get` spam headers, `spam_samples_list`, `spam_sender_add` and `spam_sender_list`, the `sieve_list` managed flag, folder lookup by name and role).
