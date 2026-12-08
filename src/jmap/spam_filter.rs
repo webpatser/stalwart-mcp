@@ -13,9 +13,11 @@ const SPAM_TRAINING_SET: &str = "x:SpamTrainingSample/set";
 
 /// Client for Stalwart's JMAP `x:SpamTrainingSample/set` method.
 ///
-/// Training runs under the user's own account credentials: no admin auth required.
-/// The server downloads the referenced email blob, parses it, and stores it as
-/// a training sample for the Bayes classifier.
+/// Training runs under the user's own account credentials: no admin auth
+/// required, but the account needs `sysSpamTrainingSampleCreate`. The server
+/// reads the referenced email blob, parses it, and stores it as a training
+/// sample for its spam classifier (an FTRL model in Stalwart 1.x, rebuilt from
+/// the stored samples). Listing and destroying samples: `spam_samples.rs`.
 #[derive(Clone)]
 pub struct SpamFilterClient {
     pub(crate) http: Client,
@@ -41,7 +43,7 @@ pub struct TrainResult {
 }
 
 impl SpamFilterClient {
-    /// Submit a batch of email blob IDs to the Bayes classifier in a single JMAP call.
+    /// Submit a batch of email blob IDs as training samples in a single JMAP call.
     pub async fn train_batch(
         &self,
         blob_ids: &[String],

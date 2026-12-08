@@ -1,5 +1,6 @@
 use crate::error::AppError;
 use crate::jmap::JmapClient;
+use crate::jmap::raw::parse_args;
 use jmap_client::core::query::Filter;
 use jmap_client::core::response::{
     EmailSetResponse, EmailSubmissionSetResponse, TaggedMethodResponse,
@@ -9,7 +10,8 @@ use jmap_client::email;
 use jmap_client::email::search_snippet::SearchSnippet;
 use jmap_client::identity::Identity;
 use jmap_client::mailbox;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
 
 #[derive(Debug, Serialize)]
 pub struct MailboxInfo {
@@ -46,6 +48,92 @@ pub struct EmailDetail {
     pub text_body: Option<String>,
     pub html_body: Option<String>,
     pub attachments: Vec<AttachmentInfo>,
+    /// The message's `X-Spam-*` headers in message order (topmost first), so a
+    /// junk verdict can be explained. Stalwart 1.2 adds `X-Spam-Status`
+    /// (delivery verdict), `X-Spam-Result` (rule tags with scores),
+    /// `X-Spam-Score` and, when its AI classifier runs, `X-Spam-AI`. Headers
+    /// below the server's own may have been added by the sender.
+    pub spam_headers: Vec<SpamHeader>,
+    /// Why `spam_headers` could not be read; the message itself is complete.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub spam_headers_error: Option<String>,
+}
+
+/// One raw message header, with folded lines joined.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SpamHeader {
+    pub name: String,
+    pub value: String,
+}
+
+/// Case-insensitive name prefix of the headers in [`EmailDetail::spam_headers`].
+const SPAM_HEADER_PREFIX: &str = "x-spam-";
+/// Most spam headers returned per message; a sender can add any number.
+const MAX_SPAM_HEADERS: usize = 16;
+/// Longest spam header value returned, in bytes (`X-Spam-Result` lists every rule hit).
+const MAX_SPAM_HEADER_BYTES: usize = 8 * 1024;
+const JMAP_MAIL: &str = "urn:ietf:params:jmap:mail";
+const EMAIL_GET: &str = "Email/get";
+
+/// `Email/get` for the full raw header list (RFC 8621 section 4.1.3,
+/// `headers`). jmap-client 0.4 does not model that property on `Email`.
+pub fn headers_args(account_id: &str, email_id: &str) -> Value {
+    json!({ "accountId": account_id, "ids": [email_id], "properties": ["id", "headers"] })
+}
+
+#[derive(Debug, Deserialize)]
+struct HeadersGetResponse {
+    list: Vec<HeadersEmail>,
+}
+
+#[derive(Debug, Deserialize)]
+struct HeadersEmail {
+    #[serde(default)]
+    headers: Vec<SpamHeader>,
+}
+
+/// The `X-Spam-*` headers of the single email in an [`headers_args`] answer.
+/// An email the server did not list has none.
+pub fn parse_spam_headers(response: Value) -> Result<Vec<SpamHeader>, AppError> {
+    let response: HeadersGetResponse = parse_args(EMAIL_GET, response)?;
+    let headers = response
+        .list
+        .into_iter()
+        .next()
+        .map(|email| email.headers)
+        .unwrap_or_default();
+    Ok(headers
+        .into_iter()
+        .filter(|h| {
+            h.name
+                .get(..SPAM_HEADER_PREFIX.len())
+                .is_some_and(|p| p.eq_ignore_ascii_case(SPAM_HEADER_PREFIX))
+        })
+        .take(MAX_SPAM_HEADERS)
+        .map(|h| SpamHeader {
+            name: h.name,
+            value: unfold(&h.value),
+        })
+        .collect())
+}
+
+/// Join folded header lines, trim, and cap at [`MAX_SPAM_HEADER_BYTES`] on a
+/// character boundary.
+fn unfold(value: &str) -> String {
+    let mut out = value
+        .split(['\r', '\n'])
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ");
+    if out.len() > MAX_SPAM_HEADER_BYTES {
+        let mut end = MAX_SPAM_HEADER_BYTES;
+        while !out.is_char_boundary(end) {
+            end -= 1;
+        }
+        out.truncate(end);
+    }
+    out
 }
 
 #[derive(Debug, Serialize)]
@@ -601,17 +689,31 @@ impl JmapClient {
             .arguments()
             .fetch_all_body_values(true);
 
-        let response = request
-            .send_get_email()
-            .await
-            .map_err(|e| AppError::JmapRequest(e.to_string()))?;
+        let (response, spam_headers) =
+            tokio::join!(request.send_get_email(), self.get_spam_headers(email_id));
+        let response = response.map_err(|e| AppError::JmapRequest(e.to_string()))?;
 
         let email = response.list().first().ok_or_else(|| {
             tracing::debug!(email_id = %email_id, "Email not found");
             AppError::NotFound("Email not found".into())
         })?;
 
-        Ok(email_to_detail(email))
+        let mut detail = email_to_detail(email);
+        apply_spam_headers(&mut detail, spam_headers);
+        Ok(detail)
+    }
+
+    /// The `X-Spam-*` headers of one email (see [`EmailDetail::spam_headers`]).
+    pub async fn get_spam_headers(&self, email_id: &str) -> Result<Vec<SpamHeader>, AppError> {
+        let raw = self.raw()?;
+        let response = raw
+            .call(
+                &[JMAP_MAIL],
+                EMAIL_GET,
+                headers_args(raw.account_id(), email_id),
+            )
+            .await?;
+        parse_spam_headers(response)
     }
 
     /// Download raw RFC 5322 email bytes by email ID (via blob download)
@@ -679,13 +781,20 @@ impl JmapClient {
             .collect())
     }
 
-    /// Resolve a mailbox name (e.g. "INBOX", "Drafts") to its ID
-    pub async fn resolve_mailbox_id(&self, name: &str) -> Result<Option<String>, AppError> {
+    /// Resolve a folder argument (name, role or mailbox ID) to a mailbox ID.
+    ///
+    /// Stalwart 1.2 rejects an `inMailbox` filter whose value is not a valid
+    /// id with `invalidArguments`, so an unknown folder is reported here with
+    /// the known names instead of being passed through as an id.
+    pub async fn resolve_folder(&self, folder: &str) -> Result<String, AppError> {
         let mailboxes = self.list_mailboxes().await?;
-        Ok(mailboxes
-            .into_iter()
-            .find(|mb| mb.name.eq_ignore_ascii_case(name))
-            .map(|mb| mb.id))
+        find_folder(&mailboxes, folder).ok_or_else(|| {
+            let names: Vec<&str> = mailboxes.iter().map(|mb| mb.name.as_str()).collect();
+            AppError::NotFound(format!(
+                "Unknown folder '{folder}'. Known folders: {}",
+                names.join(", ")
+            ))
+        })
     }
 
     /// Resolve a mailbox by its JMAP role (e.g. "Inbox", "Junk", "Trash") to its ID
@@ -696,6 +805,27 @@ impl JmapClient {
             .find(|mb| mb.role.eq_ignore_ascii_case(role))
             .map(|mb| mb.id))
     }
+}
+
+/// Match a folder argument against the mailboxes: exact id first, then the
+/// name (case-insensitive), then the JMAP role ("Junk" finds "Junk Mail").
+/// `role` is the `Debug` form of the role, "None" for mailboxes without one.
+fn find_folder(mailboxes: &[MailboxInfo], folder: &str) -> Option<String> {
+    let folder = folder.trim();
+    mailboxes
+        .iter()
+        .find(|mb| mb.id == folder)
+        .or_else(|| {
+            mailboxes
+                .iter()
+                .find(|mb| mb.name.eq_ignore_ascii_case(folder))
+        })
+        .or_else(|| {
+            mailboxes
+                .iter()
+                .find(|mb| mb.role != "None" && mb.role.eq_ignore_ascii_case(folder))
+        })
+        .map(|mb| mb.id.clone())
 }
 
 /// The `Email/query` filter for `search`: none, a single condition, or an AND.
@@ -818,6 +948,21 @@ fn email_to_detail(e: &email::Email) -> EmailDetail {
         text_body,
         html_body,
         attachments,
+        spam_headers: Vec::new(),
+        spam_headers_error: None,
+    }
+}
+
+/// Fill in the spam headers. They come from a second request, so failing to
+/// read them is logged and reported in the detail, never fatal for the message.
+fn apply_spam_headers(detail: &mut EmailDetail, headers: Result<Vec<SpamHeader>, AppError>) {
+    match headers {
+        Ok(headers) => detail.spam_headers = headers,
+        Err(e) => {
+            tracing::warn!(email_id = %detail.id, error = %e, "Could not read spam headers");
+            detail.spam_headers = Vec::new();
+            detail.spam_headers_error = Some(e.to_string());
+        }
     }
 }
 
@@ -1261,6 +1406,117 @@ mod snippet_tests {
 }
 
 #[cfg(test)]
+mod spam_header_tests {
+    use super::*;
+
+    #[test]
+    fn headers_request_asks_for_the_raw_header_list() {
+        assert_eq!(
+            headers_args("a1", "m1"),
+            json!({"accountId": "a1", "ids": ["m1"], "properties": ["id", "headers"]})
+        );
+    }
+
+    #[test]
+    fn only_spam_headers_are_kept_in_order_and_unfolded() {
+        // Header shapes from Stalwart 1.2.4 (crates/spam-filter/src/analysis/score.rs,
+        // crates/email/src/message/ingest.rs).
+        let response = json!({"accountId": "a1", "state": "s1", "list": [{"id": "m1", "headers": [
+            {"name": "X-Spam-Status", "value": " Yes"},
+            {"name": "Received", "value": " from mx.example.com"},
+            {"name": "X-Spam-Result", "value": " DMARC_POLICY_REJECT (5.00),\r\n\tRCVD_IN_DNSBL (3.10)"},
+            {"name": "x-spam-score", "value": " spam, score=8.10"},
+            {"name": "X-Spammy", "value": " not a spam header"},
+            {"name": "Subject", "value": " hello"}
+        ]}], "notFound": []});
+        let headers = parse_spam_headers(response).expect("headers");
+        assert_eq!(
+            headers,
+            vec![
+                SpamHeader {
+                    name: "X-Spam-Status".into(),
+                    value: "Yes".into()
+                },
+                SpamHeader {
+                    name: "X-Spam-Result".into(),
+                    value: "DMARC_POLICY_REJECT (5.00), RCVD_IN_DNSBL (3.10)".into()
+                },
+                SpamHeader {
+                    name: "x-spam-score".into(),
+                    value: "spam, score=8.10".into()
+                },
+            ]
+        );
+    }
+
+    fn bare_detail() -> EmailDetail {
+        EmailDetail {
+            id: "m1".into(),
+            subject: None,
+            from: Vec::new(),
+            to: Vec::new(),
+            cc: Vec::new(),
+            received_at: None,
+            is_unread: false,
+            is_flagged: false,
+            text_body: None,
+            html_body: None,
+            attachments: Vec::new(),
+            spam_headers: Vec::new(),
+            spam_headers_error: None,
+        }
+    }
+
+    #[test]
+    fn spam_header_failure_does_not_fail_the_message() {
+        let mut detail = bare_detail();
+        apply_spam_headers(
+            &mut detail,
+            Err(AppError::JmapRequest("Email/get request failed".into())),
+        );
+        assert!(detail.spam_headers.is_empty());
+        let error = detail.spam_headers_error.as_deref().expect("error");
+        assert!(error.contains("Email/get request failed"), "{error}");
+        let out = serde_json::to_value(&detail).expect("json");
+        assert!(out.get("spam_headers_error").is_some(), "{out}");
+
+        let mut ok = bare_detail();
+        let header = SpamHeader {
+            name: "X-Spam-Status".into(),
+            value: "No".into(),
+        };
+        apply_spam_headers(&mut ok, Ok(vec![header.clone()]));
+        assert_eq!(ok.spam_headers, vec![header]);
+        let out = serde_json::to_value(&ok).expect("json");
+        assert!(out.get("spam_headers_error").is_none(), "{out}");
+    }
+
+    #[test]
+    fn missing_email_or_headers_yield_none() {
+        let empty = json!({"accountId": "a1", "list": [], "notFound": ["m1"]});
+        assert!(parse_spam_headers(empty).expect("empty").is_empty());
+        let no_headers = json!({"accountId": "a1", "list": [{"id": "m1"}]});
+        assert!(parse_spam_headers(no_headers).expect("none").is_empty());
+    }
+
+    #[test]
+    fn spam_headers_are_capped_in_count_and_size() {
+        let many: Vec<Value> = (0..40)
+            .map(|i| json!({"name": "X-Spam-Status", "value": format!("{i}")}))
+            .collect();
+        let response = json!({"list": [{"id": "m1", "headers": many}]});
+        assert_eq!(
+            parse_spam_headers(response).expect("many").len(),
+            MAX_SPAM_HEADERS
+        );
+
+        let long = unfold(&"é".repeat(MAX_SPAM_HEADER_BYTES));
+        assert!(long.len() <= MAX_SPAM_HEADER_BYTES);
+        assert!(long.len() > MAX_SPAM_HEADER_BYTES - 2);
+    }
+}
+
+#[cfg(test)]
 mod special_mailbox_tests {
     use super::*;
 
@@ -1273,6 +1529,27 @@ mod special_mailbox_tests {
             unread_emails: 0,
             parent_id: None,
         }
+    }
+
+    #[test]
+    fn folder_matches_id_then_name_then_role() {
+        let mailboxes = vec![
+            mailbox("a", "Inbox", "Inbox"),
+            mailbox("c", "Junk Mail", "Junk"),
+            mailbox("d", "Archive", "None"),
+        ];
+        assert_eq!(find_folder(&mailboxes, "c").as_deref(), Some("c"));
+        assert_eq!(find_folder(&mailboxes, "junk mail").as_deref(), Some("c"));
+        // Stalwart names the junk folder "Junk Mail"; "Junk" must find it by role.
+        assert_eq!(find_folder(&mailboxes, "Junk").as_deref(), Some("c"));
+        assert_eq!(find_folder(&mailboxes, " INBOX ").as_deref(), Some("a"));
+        // No role is not a role.
+        assert_eq!(find_folder(&mailboxes, "None"), None);
+        // Unknown names are not passed through as ids.
+        assert_eq!(find_folder(&mailboxes, "Spam"), None);
+
+        let named = vec![mailbox("x", "Junk", "None"), mailbox("y", "Spam", "Junk")];
+        assert_eq!(find_folder(&named, "junk").as_deref(), Some("x"));
     }
 
     #[test]

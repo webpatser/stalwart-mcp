@@ -1,5 +1,24 @@
 # Changelog
 
+## [1.2.4-1] - 2026-12-08
+
+Targets Stalwart 1.2.4. Object shapes were checked against the Stalwart v1.2.4 source; the new calls were verified live against Stalwart 1.2.4 (`mail_get` spam headers, `spam_samples_list`, `spam_sender_add` and `spam_sender_list`, the `sieve_list` managed flag, folder lookup by name and role).
+
+### Added
+- `mail_get` returns `spam_headers`: every `X-Spam-*` header of the message in message order (Stalwart 1.2 writes `X-Spam-Status`, `X-Spam-Result` with the rule tags and scores, `X-Spam-Score`, and `X-Spam-AI` when its AI classifier runs), with folded lines joined, at most 16 headers of at most 8 KiB each. They come from a second `Email/get` for the raw `headers` property, sent alongside the first. If that second request fails, `mail_get` still returns the message, with empty `spam_headers` and the reason in `spam_headers_error`.
+- `spam_sender_list`, `spam_sender_add` and `spam_sender_remove` manage the account's safe and blocked sender lists (`x:SafeSender`, `x:BlockedSender`, Stalwart 1.2+). Entries are an address or a whole domain written as `@example.org`; wildcards, whitespace and entries without a dotted domain are refused before any network call. Removal takes explicit entry IDs only (at most 100).
+- `spam_samples_list` pages through the account's own spam training samples (`x:SpamTrainingSample/query` and `/get`): spam or ham, sender, subject and expiry, never the blob id. `spam_samples_destroy` destroys explicit `ids` (at most 1000) or, only with `all: true`, every sample of the account, in batches of 250, and reports per-ID failures. This makes a per-account training reset possible from the MCP. Stalwart shows plain users only their own samples, but admin credentials (`impersonate` permission) reach every account's samples through an unfiltered query, `/get` and `/set`. The tools therefore filter every query on the configured account's `accountId` (falling back to an unfiltered query only when the server answers `unsupportedFilter`, as it does for plain users), and never destroy a sample whose `accountId` names another account. One `all: true` call stops after 200 rounds (50,000 samples); the result's `complete` is false when samples remain, and calling again continues.
+- `sieve_list` marks the read-only script Stalwart 1.2 maintains for mail rules, the vacation response and the sender lists (`managed`) with `isManaged`.
+
+### Fixed
+- `mail_list_recent`, `mail_search` and `mail_move` resolve `folder` by mailbox id, then name, then role, so `folder: "Junk"` finds Stalwart's "Junk Mail". An unknown folder is now an error listing the known folders instead of being sent as a mailbox id, which Stalwart 1.2.4 rejects with `invalidArguments` ("Upstream request failed").
+
+### Changed
+- `sieve_put` refuses to replace the `managed` script and refuses the name `managed` for a new or renamed script, with a message pointing to `mail_vacation_set` and `spam_sender_add`, before anything is uploaded.
+- `capabilities.spam_training` now gates every spam filter change: `spam_train`, `spam_sender_add`, `spam_sender_remove` and `spam_samples_destroy`. Listing needs no capability. The new list tools need the `mail:read` scope, the changes `mail:modify`.
+- Texts no longer claim Stalwart v0.15/v0.16 requirements or a Bayes classifier: Stalwart 1.x trains an FTRL classifier from the stored samples, and it activates only once 100 spam and 100 ham samples exist (the `train_spam_filter` prompt says so). The `spam_train` description says to train only real spam.
+- Removed the stale "Contacts tools" roadmap item (`contacts_search` exists).
+
 ## [1.1.1-5] - 2026-11-21
 
 ### Added

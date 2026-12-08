@@ -325,12 +325,19 @@ async fn test_special_mailboxes_by_role() {
         );
     }
 
-    // The name lookup must agree with the role lookup for the Inbox.
-    let by_role = ok("Mailbox/get", client.resolve_mailbox_by_role("Inbox").await);
-    let by_name = ok("Mailbox/get", client.resolve_mailbox_id("Inbox").await);
-    if by_name.is_some() {
-        assert_eq!(by_role, by_name, "Inbox role and name resolve differently");
+    // The folder lookup must agree with the role lookup for the Inbox and Junk
+    // ("Junk" finds Stalwart's "Junk Mail" by role).
+    for role in ["Inbox", "Junk"] {
+        let by_role = ok("Mailbox/get", client.resolve_mailbox_by_role(role).await);
+        let by_folder = ok("Mailbox/get", client.resolve_folder(role).await);
+        assert_eq!(
+            by_role,
+            Some(by_folder),
+            "{role}: role and folder resolve differently"
+        );
     }
+    // An unknown folder is an error, never passed through as a mailbox id.
+    assert!(client.resolve_folder("no-such-folder-xyz").await.is_err());
 }
 
 /// Email/query, Email/get (summary and full), blob download and Message-ID.

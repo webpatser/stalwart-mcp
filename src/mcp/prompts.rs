@@ -164,7 +164,7 @@ impl StalwartMcp {
     /// Review emails in a folder and train Stalwart's spam filter.
     #[prompt(
         name = "train_spam_filter",
-        description = "Review emails and train the spam filter (Bayes classifier)"
+        description = "Review emails and train the spam filter (FTRL classifier)"
     )]
     async fn train_spam_filter(
         &self,
@@ -198,7 +198,7 @@ impl StalwartMcp {
                         "   - All spam IDs with classification \"spam\"\n",
                         "   - All ham IDs with classification \"ham\"\n",
                         "4. Report the training results\n\n",
-                        "**Note:** Stalwart needs at least 100 spam and 100 ham samples before the Bayes classifier becomes active.\n\n",
+                        "**Note:** Stalwart needs at least 100 spam and 100 ham stored training samples before the FTRL classifier becomes active.\n\n",
                         "Let me start by listing emails in {folder}."
                     ),
                     limit = limit,

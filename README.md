@@ -12,22 +12,27 @@ Existing Gmail and Outlook MCP servers route queries through Google/Microsoft AP
 | Tool | Description |
 |------|-------------|
 | `mail_list_folders` | List mailboxes with message counts |
-| `mail_list_recent` | Recent emails, filtered by folder, date range, unread |
-| `mail_search` | Search by full-text, sender, recipient, subject, date, attachments. Optional `snippets: true` adds highlighted `subject` and `preview` excerpts per result (`SearchSnippet/get`; the server marks matches with `<mark>` tags, returned as is) |
-| `mail_get` | Full message content with attachment metadata |
+| `mail_list_recent` | Recent emails, filtered by folder (id, name or role, so `Junk` finds "Junk Mail"; an unknown folder is an error listing the known ones), date range, unread |
+| `mail_search` | Search by full-text, sender, recipient, subject, date, attachments, optionally within a `folder` (id, name or role). Optional `snippets: true` adds highlighted `subject` and `preview` excerpts per result (`SearchSnippet/get`; the server marks matches with `<mark>` tags, returned as is) |
+| `mail_get` | Full message content with attachment metadata and the spam filter's verdict headers (`spam_headers`: every `X-Spam-*` header, e.g. `X-Spam-Status`, `X-Spam-Result` with the rule tags and scores, `X-Spam-Score`, `X-Spam-AI`), read from the raw header list (`Email/get` property `headers`, a second request; if it fails the message is still returned with empty `spam_headers` and the reason in `spam_headers_error`) to explain why a message was or was not filed as junk |
+| `spam_sender_list` | The account's safe or blocked sender list (`list`: `safe` or `blocked`; Stalwart 1.2+, `x:SafeSender/get`, `x:BlockedSender/get`) |
+| `spam_samples_list` | The account's own spam training samples, paged by `position` and `limit` (default 50, at most 200): spam or ham, sender, subject, expiry (Stalwart 1.2+, `x:SpamTrainingSample/query` and `/get`) |
 | `mail_get_thread` | The conversation of a message (`Thread/get`), oldest first in the server's thread order, as message summaries. Default 20, at most 50 messages; a longer thread returns the most recent ones and an `omitted` count |
 
 ### Write
 | Tool | Description |
 |------|-------------|
 | `mail_flag` | Mark as read/unread/flagged/unflagged/junk/notjunk (junk auto-moves to Junk folder) |
-| `mail_move` | Move to folder (Archive, Trash, etc.) |
+| `mail_move` | Move to folder (Archive, Trash, etc.); `folder` is a mailbox id, name or role |
 | `mail_bulk_junk` | Bulk mark emails as junk/notjunk in a single JMAP request |
 | `mail_bulk_delete` | Delete multiple emails in a single JMAP request: moves them to Trash by default (fails if no Trash mailbox exists); `permanent: true` destroys them and requires `capabilities.delete` |
 | `mail_bulk_read` | Bulk mark emails as read in a single JMAP request |
 | `mail_draft` | Save draft in Drafts folder |
 | `mail_send` | Send email (requires `capabilities.send = true` in config) |
-| `spam_train` | Train Stalwart's Bayes classifier via JMAP `x:SpamTrainingSample/set` (requires Stalwart v0.16+ and `capabilities.spam_training = true`) |
+| `spam_train` | Store emails as spam or ham training samples for Stalwart's FTRL spam classifier, which activates once 100 spam and 100 ham samples are stored, via JMAP `x:SpamTrainingSample/set` (Stalwart 1.1+; the account needs the server permission to create samples; requires `capabilities.spam_training = true`) |
+| `spam_sender_add` | Add an address or a whole domain to the safe or blocked sender list (`list`, `address`; a safe-sender domain is written `@domain.tld`, for example `@example.org`, no wildcards) (Stalwart 1.2+; requires `capabilities.spam_training = true`) |
+| `spam_sender_remove` | Remove sender list entries (`list`, `ids`) by explicit ID (at most 100 per call; requires `capabilities.spam_training = true`) |
+| `spam_samples_destroy` | Destroy the account's own training samples, either explicit `ids` (at most 1000) or every sample with `all: true` (never implied). Undoes the account's training: the classifier is rebuilt from the remaining samples on its next run. Admin credentials (Stalwart's `impersonate` permission) can reach every account's samples, so queries filter on the configured account and samples owned by another account are never destroyed. One `all` call stops after 50,000 samples; `complete: false` in the result means samples remain and another call continues (Stalwart 1.2+; requires `capabilities.spam_training = true`) |
 
 ### Account
 
@@ -40,10 +45,10 @@ Existing Gmail and Outlook MCP servers route queries through Google/Microsoft AP
 | `mail_vacation_set` | Replace the whole vacation response; omitted fields are cleared. Enabling it makes the server auto-reply to anyone who mails the account, also after the MCP session ends, until `to_date`, so `to_date` is required when enabling (in the future, at most 90 days ahead) and the subject and body must not contain private data. Clients should call `mail_vacation_get` first and enable only on the user's explicit request. Subject at most 998 characters, each body at most 64 KiB (requires `capabilities.vacation = true`) |
 | `quota_get` | Storage quota usage and limits (`Quota/get`, RFC 9425) |
 | `identity_list` | Sending identities: From addresses, reply-to, bcc, signatures |
-| `sieve_list` | Sieve filter scripts: ID, name and which one is active (`SieveScript/get`, RFC 9661) |
+| `sieve_list` | Sieve filter scripts: ID, name, which one is active, and `isManaged` for the read-only script Stalwart 1.2+ maintains (named `managed`: mail rules, vacation response, safe/blocked senders) (`SieveScript/get`, RFC 9661) |
 | `sieve_get` | One Sieve script with its source, downloaded from its blob |
 | `sieve_validate` | Compile a Sieve script on the server without storing it as a script; returns `valid` and the server's error. At most 64 KiB. The script is uploaded as a temporary blob that the server expires, which is why the tool is rate-limited although it needs only `mail:read` |
-| `sieve_put` | Create a Sieve script or replace the source of one by `id`. A wrong script can discard or redirect incoming mail. The script is always validated first and refused if it does not compile; it is stored inactive unless `activate: true`. The name `vacation` is reserved for the vacation response, and the server-managed `vacation` script cannot be replaced by `id`. Replacing the active script changes live filtering and is refused unless `activate: true`; an unknown `id` is refused before anything is uploaded. Names are at most 128 bytes, not `.` or `..`, without `/` or control characters. At most 64 KiB (requires `capabilities.sieve = true`) |
+| `sieve_put` | Create a Sieve script or replace the source of one by `id`. A wrong script can discard or redirect incoming mail. The script is always validated first and refused if it does not compile; it is stored inactive unless `activate: true`. The names `vacation` and `managed` are reserved, and the server-managed `vacation` and `managed` scripts cannot be replaced by `id` (use `mail_vacation_set` or `spam_sender_add`). Replacing the active script changes live filtering and is refused unless `activate: true`; an unknown `id` is refused before anything is uploaded. Names are at most 128 bytes, not `.` or `..`, without `/` or control characters. At most 64 KiB (requires `capabilities.sieve = true`) |
 | `contacts_search` | Search contacts by text (`ContactCard/query`, RFC 9610; the server matches whole words in name, email, organisation and other card fields), or list them when `query` is omitted. Returns only name, email addresses, organisations and address book names; nothing else is requested from the server. Default 20, at most 50 results. Needs `urn:ietf:params:jmap:contacts` in the session |
 
 `contacts_search` was verified live against Stalwart 1.1.1: a live test creates one made-up card, finds it by text search, checks that name, email address, organisation and address book are extracted, then destroys it and asserts the card count is unchanged.
@@ -77,11 +82,13 @@ Every tool takes an optional `account` argument; omit it for the default account
 
 - [Rust](https://rustup.rs/) 1.89+
 - A running [Stalwart Mail Server](https://stalw.art/) with JMAP enabled
-- Stalwart v0.16+ for `spam_train`, Stalwart 1.1+ for the masked email tools (other tools are compatible with v0.15+)
+- Stalwart 1.1+ for `spam_train` and the masked email tools; Stalwart 1.2+ for the sender list and training sample tools and the `managed` script handling. This release is tested against 1.2.4.
 
 ## Versioning
 
 Releases are numbered `<stalwart version>-<mcp revision>`. The first three numbers are the Stalwart Mail Server release the build was tested against; the number after the hyphen counts MCP-only releases on that Stalwart version. For example, `1.0.3-2` follows `1.0.3-1` on the same Stalwart, and `1.0.4-1` follows when Stalwart's API changes in 1.0.4. (Cargo requires three-part semver, hence `1.0.3-1` rather than `1.0.3.1`.) Releases before `1.0.3-1` (0.1.x, 0.2.0) keep their old numbers.
+
+Git tags follow the same scheme with a `v` prefix, `v<stalwart version>-<n>`; this release is `v1.2.4-1`.
 
 To pick a build for your server, take the newest tag whose first three numbers are at or below your Stalwart version.
 
@@ -93,6 +100,9 @@ To pick a build for your server, take the newest tag whose first three numbers a
 | `1.1.1-3`    | 1.1.1    |
 | `1.1.1-4`    | 1.1.1    |
 | `1.1.1-5`    | 1.1.1    |
+| `1.2.4-1`    | 1.2.4    |
+
+Test coverage for `1.2.4-1`, run live against Stalwart 1.2.4: `mail_get` spam headers, `spam_samples_list`, `spam_sender_add` and `spam_sender_list`, the `sieve_list` managed flag, and folder lookup by name and role. `spam_sender_remove`, `spam_samples_destroy` and sieve activation have not been run live.
 
 Test coverage for `1.0.3-1`: the HTTP transport, auth and the Sent/Drafts mailbox lookup were tested against a live Stalwart 1.0.3.
 
@@ -135,7 +145,8 @@ password_env = "STALWART_PASSWORD_WORK"
 [capabilities]
 # Allow sending emails (default: false)
 # send = true
-# Allow spam training via JMAP x:SpamTrainingSample/set (default: false, requires Stalwart v0.16+)
+# Allow spam filter changes (default: false): spam_train (x:SpamTrainingSample/set, Stalwart 1.1+),
+# spam_samples_destroy, spam_sender_add and spam_sender_remove (Stalwart 1.2+). Listing is always allowed.
 # spam_training = true
 # Allow creating and disabling masked email addresses (default: false, requires Stalwart 1.1+).
 # Listing them is always allowed.
@@ -362,8 +373,8 @@ Scopes and `--account` are enforced on every tool call and resource read. A toke
 
 | Scope | Tools |
 |-------|-------|
-| `mail:read` | `mail_list_folders`, `mail_list_recent`, `mail_search`, `mail_get`, `mail_get_thread`, `mail_masked_list`, `mail_vacation_get`, `quota_get`, `identity_list`, `sieve_list`, `sieve_get`, `sieve_validate`, `contacts_search` |
-| `mail:modify` | `mail_flag`, `mail_move`, `mail_draft`, `mail_bulk_read`, `mail_bulk_junk`, `mail_bulk_delete`, `mail_masked_create`, `mail_masked_disable`, `spam_train` |
+| `mail:read` | `mail_list_folders`, `mail_list_recent`, `mail_search`, `mail_get`, `mail_get_thread`, `mail_masked_list`, `mail_vacation_get`, `quota_get`, `identity_list`, `sieve_list`, `sieve_get`, `sieve_validate`, `contacts_search`, `spam_sender_list`, `spam_samples_list` |
+| `mail:modify` | `mail_flag`, `mail_move`, `mail_draft`, `mail_bulk_read`, `mail_bulk_junk`, `mail_bulk_delete`, `mail_masked_create`, `mail_masked_disable`, `spam_train`, `spam_sender_add`, `spam_sender_remove`, `spam_samples_destroy` |
 | `mail:send` | `mail_send`, `mail_vacation_set` (an enabled vacation response makes the server send auto-replies), `sieve_put` (a script can redirect mail) |
 
 Capability flags in the config still apply on top of scopes. Over stdio and for loopback HTTP requests without `auth.secret` there is no token, so everything is allowed.
@@ -515,7 +526,6 @@ Stalwart Mail Server    (real-time notifications)
 ## Roadmap
 
 - [ ] Calendar tools (JMAP JSCalendar)
-- [ ] Contacts tools (JMAP JSContact)
 - [x] MCP Prompts (triage_inbox, draft_reply, search_and_summarize)
 - [x] MCP Resources (accounts, folders, messages)
 - [ ] Docker image

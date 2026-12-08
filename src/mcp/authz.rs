@@ -54,6 +54,8 @@ pub const TOOL_SCOPES: &[(&str, Scope)] = &[
     ("sieve_get", Scope::Read),
     ("sieve_validate", Scope::Read),
     ("contacts_search", Scope::Read),
+    ("spam_sender_list", Scope::Read),
+    ("spam_samples_list", Scope::Read),
     ("mail_flag", Scope::Modify),
     ("mail_move", Scope::Modify),
     ("mail_draft", Scope::Modify),
@@ -63,6 +65,9 @@ pub const TOOL_SCOPES: &[(&str, Scope)] = &[
     ("mail_masked_create", Scope::Modify),
     ("mail_masked_disable", Scope::Modify),
     ("spam_train", Scope::Modify),
+    ("spam_sender_add", Scope::Modify),
+    ("spam_sender_remove", Scope::Modify),
+    ("spam_samples_destroy", Scope::Modify),
     ("mail_send", Scope::Send),
     ("mail_vacation_set", Scope::Send),
     // A Sieve script can redirect mail to any address.

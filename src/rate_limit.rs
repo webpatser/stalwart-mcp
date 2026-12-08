@@ -62,6 +62,11 @@ impl RateLimiters {
         limiters.insert("mail_bulk_delete", TokenBucket::new(10));
         limiters.insert("mail_bulk_read", TokenBucket::new(10));
         limiters.insert("spam_train", TokenBucket::new(5));
+        limiters.insert("spam_sender_list", TokenBucket::new(30));
+        limiters.insert("spam_sender_add", TokenBucket::new(10));
+        limiters.insert("spam_sender_remove", TokenBucket::new(10));
+        limiters.insert("spam_samples_list", TokenBucket::new(30));
+        limiters.insert("spam_samples_destroy", TokenBucket::new(5));
         limiters.insert("mail_masked_list", TokenBucket::new(30));
         limiters.insert("mail_masked_create", TokenBucket::new(5));
         limiters.insert("mail_masked_disable", TokenBucket::new(10));

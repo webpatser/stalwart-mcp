@@ -215,8 +215,9 @@ fn validate_recipients(addrs: &[String]) -> Result<(), ErrorData> {
 
 #[tool_router]
 impl StalwartMcp {
+    /// The mail tools plus the spam filter tools (`spam.rs`).
     pub(crate) fn create_tool_router() -> rmcp::handler::server::router::tool::ToolRouter<Self> {
-        Self::tool_router()
+        Self::tool_router() + Self::create_spam_tool_router()
     }
 
     #[tool(description = "List mail folders/mailboxes with message counts")]
@@ -256,14 +257,14 @@ impl StalwartMcp {
 
         let count = args.count.unwrap_or(20).min(100);
 
-        let mailbox_id = if let Some(ref folder) = args.folder {
-            client
-                .resolve_mailbox_id(folder)
-                .await
-                .map_err(ErrorData::from)?
-                .or_else(|| Some(folder.clone()))
-        } else {
-            None
+        let mailbox_id = match args.folder {
+            Some(ref folder) => Some(
+                client
+                    .resolve_folder(folder)
+                    .await
+                    .map_err(ErrorData::from)?,
+            ),
+            None => None,
         };
 
         let emails = client
@@ -318,14 +319,14 @@ impl StalwartMcp {
 
         let limit = args.limit.unwrap_or(20).min(100);
 
-        let mailbox_id = if let Some(ref folder) = args.folder {
-            client
-                .resolve_mailbox_id(folder)
-                .await
-                .map_err(ErrorData::from)?
-                .or_else(|| Some(folder.clone()))
-        } else {
-            None
+        let mailbox_id = match args.folder {
+            Some(ref folder) => Some(
+                client
+                    .resolve_folder(folder)
+                    .await
+                    .map_err(ErrorData::from)?,
+            ),
+            None => None,
         };
 
         let filters = SearchFilters {
@@ -385,7 +386,7 @@ impl StalwartMcp {
     }
 
     #[tool(
-        description = "Get a full email message by ID, including body text and attachment metadata"
+        description = "Get a full email message by ID, including body text, attachment metadata and the spam filter's verdict headers ('spam_headers': X-Spam-Status, X-Spam-Result with the rule tags and scores, X-Spam-Score, X-Spam-AI). Use them to explain why a message was or was not filed as junk; the topmost ones are the server's own. If the headers could not be read, 'spam_headers' is empty and 'spam_headers_error' says why."
     )]
     pub async fn mail_get(
         &self,
@@ -495,10 +496,9 @@ impl StalwartMcp {
             .map_err(ErrorData::from)?;
 
         let target_id = client
-            .resolve_mailbox_id(&args.folder)
+            .resolve_folder(&args.folder)
             .await
-            .map_err(ErrorData::from)?
-            .unwrap_or_else(|| args.folder.clone());
+            .map_err(ErrorData::from)?;
 
         client
             .move_email(&args.id, &target_id)
@@ -748,7 +748,7 @@ impl StalwartMcp {
     }
 
     #[tool(
-        description = "Train the spam filter by submitting emails to Stalwart's Bayes classifier via JMAP SpamTrainingSample/set (requires Stalwart v0.16+). Requires 'spam_training' capability enabled in config."
+        description = "Train the spam filter by storing emails as training samples for Stalwart's spam classifier via JMAP x:SpamTrainingSample/set (Stalwart 1.1+). Only train real spam (phishing, scams) as spam; newsletters are not spam. The account needs the server permission to create samples. Use spam_samples_list and spam_samples_destroy to review or undo training. Requires 'spam_training' capability enabled in config."
     )]
     pub async fn spam_train(
         &self,

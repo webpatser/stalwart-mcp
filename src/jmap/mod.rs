@@ -3,8 +3,10 @@ pub mod contacts;
 pub mod mail;
 pub mod masked_email;
 pub mod raw;
+pub mod sender_list;
 pub mod sieve;
 pub mod spam_filter;
+pub mod spam_samples;
 pub mod thread;
 
 use crate::config::AccountConfig;
@@ -106,7 +108,7 @@ impl JmapClient {
 
     /// Build a Stalwart spam-filter client that shares this account's JMAP
     /// endpoint and Basic-auth credentials. Used by the `spam_train` tool to
-    /// call `SpamTrainingSample/set` (Stalwart v0.16+).
+    /// call `x:SpamTrainingSample/set` (Stalwart 1.1+).
     ///
     /// Shares the HTTP client built at connect time (no redirects followed).
     pub fn spam_filter(&self) -> Result<SpamFilterClient, AppError> {

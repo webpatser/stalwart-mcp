@@ -146,7 +146,9 @@ pub struct Capabilities {
     /// Allow sending emails via mail_send tool. Default: false (must explicitly enable).
     #[serde(default)]
     pub send: bool,
-    /// Allow spam training via the JMAP `SpamTrainingSample/set` method (Stalwart v0.16+).
+    /// Allow spam filter changes: training (`x:SpamTrainingSample/set`, Stalwart 1.1+),
+    /// destroying the account's training samples and editing the safe/blocked
+    /// sender lists (Stalwart 1.2+). Listing is always allowed.
     /// Default: false (must explicitly enable).
     #[serde(default)]
     pub spam_training: bool,

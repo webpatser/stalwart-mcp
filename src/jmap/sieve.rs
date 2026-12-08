@@ -11,6 +11,13 @@
 //!   the reserved name `vacation` (`forbidden`) and destroying the active
 //!   script (`scriptIsActive`). `onSuccessActivateScript` activates a script
 //!   after a successful set; this module only sends it when asked to.
+//!
+//! Stalwart 1.2 (`crates/jmap/src/sieve/set.rs`, `crates/email/src/sieve/rules/mod.rs`
+//! at v1.2.4) adds a server-managed script named `managed` (case-insensitive)
+//! that carries the account's mail rules, vacation response and safe/blocked
+//! sender lists. `SieveScript/get` marks it only by name; `SieveScript/set`
+//! refuses to update it and to create or rename a script to that name
+//! (`forbidden`). This module refuses both before any upload.
 
 use crate::error::AppError;
 use crate::jmap::JmapClient;
@@ -27,6 +34,11 @@ const CREATE_ID: &str = "k0";
 pub const SIEVE_MEDIA_TYPE: &str = "application/sieve";
 /// Script name the server manages for the vacation response.
 pub const RESERVED_NAME: &str = "vacation";
+/// Read-only script Stalwart 1.2+ maintains for mail rules, the vacation
+/// response and the safe/blocked sender lists.
+pub const MANAGED_NAME: &str = "managed";
+/// Why the managed script cannot be written by `sieve_put`.
+pub const MANAGED_REFUSAL: &str = "the 'managed' script is read-only: the server maintains it for mail rules, the vacation response and the safe/blocked sender lists; use mail_vacation_set or spam_sender_add instead";
 /// Fixed `{name}` for script downloads; the server-provided script name never
 /// enters the download URL.
 const DOWNLOAD_NAME: &str = "script.sieve";
@@ -35,20 +47,33 @@ fn is_reserved(name: Option<&str>) -> bool {
     name.is_some_and(|n| n.eq_ignore_ascii_case(RESERVED_NAME))
 }
 
+/// Whether `name` is the server-managed script of Stalwart 1.2+.
+pub fn is_managed(name: Option<&str>) -> bool {
+    name.is_some_and(|n| n.eq_ignore_ascii_case(MANAGED_NAME))
+}
+
 /// Whether an update by id may replace the existing script, decided from the
 /// target's current metadata before anything is uploaded. Refuses the
-/// server-managed `vacation` script (it belongs to `mail_vacation_set`), a
-/// rename to `vacation`, and replacing the active script without `activate`,
-/// because that changes live filtering.
+/// server-managed `managed` and `vacation` scripts, a rename to either name,
+/// and replacing the active script without `activate`, because that changes
+/// live filtering.
 pub fn check_update_target(
     existing_name: Option<&str>,
     existing_is_active: bool,
     activate: bool,
     new_name: Option<&str>,
 ) -> Result<(), AppError> {
+    if is_managed(existing_name) {
+        return Err(AppError::Refused(MANAGED_REFUSAL.into()));
+    }
     if is_reserved(existing_name) {
         return Err(AppError::Refused(
             "the 'vacation' script is managed by the server for the vacation response; use mail_vacation_set".into(),
+        ));
+    }
+    if is_managed(new_name) {
+        return Err(AppError::Refused(
+            "the name 'managed' is reserved for the server-managed script".into(),
         ));
     }
     if is_reserved(new_name) {
@@ -73,6 +98,10 @@ pub struct SieveScript {
     pub blob_id: String,
     #[serde(default)]
     pub is_active: bool,
+    /// Set by this client, not the server: true for the read-only script
+    /// Stalwart 1.2+ maintains (named `managed`).
+    #[serde(default, skip_deserializing)]
+    pub is_managed: bool,
 }
 
 /// A script with its content, as returned by [`JmapClient::get_sieve_script`].
@@ -160,7 +189,11 @@ pub fn destroy_args(account_id: &str, id: &str) -> Value {
 }
 
 fn parse_list(response: Value) -> Result<Vec<SieveScript>, AppError> {
-    Ok(parse_args::<GetResponse>(GET, response)?.list)
+    let mut list = parse_args::<GetResponse>(GET, response)?.list;
+    for script in &mut list {
+        script.is_managed = is_managed(script.name.as_deref());
+    }
+    Ok(list)
 }
 
 pub fn parse_validation(response: Value) -> Result<SieveValidation, AppError> {
@@ -421,6 +454,39 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn update_of_the_managed_script_is_refused() {
+        for name in ["managed", "Managed", "MANAGED"] {
+            for (active, activate) in [(false, false), (true, true), (true, false)] {
+                assert!(
+                    rejected(
+                        check_update_target(Some(name), active, activate, None),
+                        "read-only"
+                    ),
+                    "{name} {active} {activate}"
+                );
+            }
+        }
+        assert!(rejected(
+            check_update_target(Some("filters"), false, false, Some("Managed")),
+            "reserved"
+        ));
+    }
+
+    #[test]
+    fn list_marks_the_managed_script() {
+        // Stalwart 1.2.4 marks it only by name (`SieveScript/get` has no flag).
+        let response = json!({"accountId": "b", "state": "s0", "list": [
+            {"id": "a", "name": "managed", "blobId": "bl0", "isActive": true},
+            {"id": "b", "name": "filters", "blobId": "bl1", "isActive": false}
+        ], "notFound": []});
+        let list = parse_list(response).expect("list");
+        assert!(list[0].is_managed);
+        assert!(!list[1].is_managed);
+        let out = serde_json::to_value(&list[0]).expect("json");
+        assert_eq!(out["isManaged"], json!(true));
     }
 
     #[test]

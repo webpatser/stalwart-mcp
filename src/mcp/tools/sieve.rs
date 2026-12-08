@@ -1,7 +1,7 @@
 //! Sieve filter tools: list, read and validate scripts, and (behind
 //! `capabilities.sieve`) create or replace one.
 
-use crate::jmap::sieve::{RESERVED_NAME, SievePut};
+use crate::jmap::sieve::{RESERVED_NAME, SievePut, is_managed};
 use crate::mcp::StalwartMcp;
 use crate::mcp::tools::account::AccountArgs;
 use rmcp::handler::server::router::tool::ToolRouter;
@@ -61,7 +61,7 @@ fn check_script(script: &str) -> Result<(), ErrorData> {
 
 /// A create needs a name; any given name must be non-empty, within
 /// [`MAX_SCRIPT_NAME_BYTES`], not made only of dots (`.`, `..`), free of `/`
-/// and control characters, and not the server-managed `vacation`.
+/// and control characters, and not the server-managed `vacation` or `managed`.
 fn check_name(name: Option<&str>, creating: bool) -> Result<(), ErrorData> {
     let Some(name) = name else {
         return if creating {
@@ -100,6 +100,12 @@ fn check_name(name: Option<&str>, creating: bool) -> Result<(), ErrorData> {
             None,
         ));
     }
+    if is_managed(Some(name)) {
+        return Err(ErrorData::invalid_params(
+            "'managed' is reserved for the server-managed script (mail rules, vacation response, safe/blocked senders)",
+            None,
+        ));
+    }
     Ok(())
 }
 
@@ -129,7 +135,7 @@ impl StalwartMcp {
     }
 
     #[tool(
-        description = "List the account's Sieve filter scripts: ID, name and whether it is the active one (at most one script is active). Content is not included; use sieve_get."
+        description = "List the account's Sieve filter scripts: ID, name, whether it is the active one (at most one script is active) and whether it is the read-only script the server maintains ('isManaged', named 'managed' on Stalwart 1.2+, holding mail rules, the vacation response and the safe/blocked sender lists). Content is not included; use sieve_get."
     )]
     pub async fn sieve_list(
         &self,
@@ -190,7 +196,7 @@ impl StalwartMcp {
     }
 
     #[tool(
-        description = "Create a Sieve filter script, or replace the source of an existing one by 'id'. A wrong script can silently discard, reject or redirect incoming mail, so only do this when the user explicitly asks, show them the script first, and call sieve_list to see the active script. The script is always validated by the server first and refused if it does not compile. It is stored inactive unless 'activate' is true; activating it replaces the currently active script. Replacing by 'id' is refused for an unknown id and for the server-managed 'vacation' script (use mail_vacation_set); replacing the currently active script changes live filtering immediately and is refused unless 'activate' is true. Returns the stored script. Requires 'sieve' capability enabled in config."
+        description = "Create a Sieve filter script, or replace the source of an existing one by 'id'. A wrong script can silently discard, reject or redirect incoming mail, so only do this when the user explicitly asks, show them the script first, and call sieve_list to see the active script. The script is always validated by the server first and refused if it does not compile. It is stored inactive unless 'activate' is true; activating it replaces the currently active script. Replacing by 'id' is refused for an unknown id, for the read-only 'managed' script (use mail_vacation_set or spam_sender_add) and for the server-managed 'vacation' script (use mail_vacation_set); the names 'managed' and 'vacation' are reserved; replacing the currently active script changes live filtering immediately and is refused unless 'activate' is true. Returns the stored script. Requires 'sieve' capability enabled in config."
     )]
     pub async fn sieve_put(
         &self,
@@ -239,6 +245,9 @@ mod tests {
         assert!(check_name(Some("  "), false).is_err());
         assert!(check_name(Some("Vacation"), true).is_err());
         assert!(check_name(Some("vacation"), false).is_err());
+        assert!(check_name(Some("managed"), true).is_err());
+        assert!(check_name(Some("Managed"), false).is_err());
+        assert!(check_name(Some("managed-copy"), true).is_ok());
         assert!(check_name(Some(&"a".repeat(MAX_SCRIPT_NAME_BYTES)), true).is_ok());
         assert!(check_name(Some(&"a".repeat(MAX_SCRIPT_NAME_BYTES + 1)), true).is_err());
     }
