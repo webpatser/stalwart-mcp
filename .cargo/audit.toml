@@ -1,0 +1,6 @@
+[advisories]
+# RUSTSEC-2026-0543: chrono is unmaintained (not a vulnerability, no patched release).
+# It also comes in through jmap-client, rmcp and schemars, so dropping it from our
+# own code would not remove it. Recheck once those crates move off chrono
+# (`cargo tree -i chrono`). Accepted 2026-12-08.
+ignore = ["RUSTSEC-2026-0543"]
