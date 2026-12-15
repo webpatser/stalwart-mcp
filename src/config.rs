@@ -473,8 +473,12 @@ mod tests {
     impl Drop for EnvGuard {
         fn drop(&mut self) {
             for key in &self.0 {
-                // SAFETY: see EnvGuard::set.
-                unsafe { std::env::remove_var(key) };
+                // Windows ignores case in names, so an earlier key may have
+                // removed this one already.
+                if std::env::var_os(key).is_some() {
+                    // SAFETY: see EnvGuard::set.
+                    unsafe { std::env::remove_var(key) };
+                }
             }
         }
     }
@@ -746,16 +750,24 @@ mod tests {
 
     #[tokio::test]
     async fn resolve_password_errors_name_the_account_not_the_output() {
+        #[cfg(not(windows))]
+        let argv = [
+            "/bin/sh".to_string(),
+            "-c".into(),
+            format!("printf '%s' '{FAKE}'; echo denied >&2; exit 1"),
+        ];
+        #[cfg(windows)]
+        let argv = [
+            "C:/Windows/System32/cmd.exe".to_string(),
+            "/C".into(),
+            format!("echo {FAKE}& echo denied>&2& exit 1"),
+        ];
         let account = AccountConfig {
             name: "work".into(),
             url: "https://mail.example.com".into(),
             username: "user@example.com".into(),
             password_env: None,
-            password_command: Some(vec![
-                "/bin/sh".into(),
-                "-c".into(),
-                format!("printf '%s' '{FAKE}'; echo denied >&2; exit 1"),
-            ]),
+            password_command: Some(argv.to_vec()),
         };
         let err = account
             .resolve_password_with_timeout(Duration::from_secs(10))

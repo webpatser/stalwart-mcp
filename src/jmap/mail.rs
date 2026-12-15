@@ -51,8 +51,9 @@ pub struct EmailDetail {
     /// The message's `X-Spam-*` headers in message order (topmost first), so a
     /// junk verdict can be explained. Stalwart 1.2 adds `X-Spam-Status`
     /// (delivery verdict), `X-Spam-Result` (rule tags with scores),
-    /// `X-Spam-Score` and, when its AI classifier runs, `X-Spam-AI`. Headers
-    /// below the server's own may have been added by the sender.
+    /// `X-Spam-Score` and, when its AI classifier runs, `X-Spam-AI`, but only
+    /// in some cases, and it does not strip incoming ones. Any of these,
+    /// the topmost included, may have been written by the sender.
     pub spam_headers: Vec<SpamHeader>,
     /// Why `spam_headers` could not be read; the message itself is complete.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -72,6 +73,8 @@ const SPAM_HEADER_PREFIX: &str = "x-spam-";
 const MAX_SPAM_HEADERS: usize = 16;
 /// Longest spam header value returned, in bytes (`X-Spam-Result` lists every rule hit).
 const MAX_SPAM_HEADER_BYTES: usize = 8 * 1024;
+/// Longest spam header name returned, in bytes; the server's own are far shorter.
+const MAX_SPAM_HEADER_NAME_BYTES: usize = 128;
 const JMAP_MAIL: &str = "urn:ietf:params:jmap:mail";
 const EMAIL_GET: &str = "Email/get";
 
@@ -111,7 +114,7 @@ pub fn parse_spam_headers(response: Value) -> Result<Vec<SpamHeader>, AppError> 
         })
         .take(MAX_SPAM_HEADERS)
         .map(|h| SpamHeader {
-            name: h.name,
+            name: truncated(h.name, MAX_SPAM_HEADER_NAME_BYTES),
             value: unfold(&h.value),
         })
         .collect())
@@ -120,20 +123,25 @@ pub fn parse_spam_headers(response: Value) -> Result<Vec<SpamHeader>, AppError> 
 /// Join folded header lines, trim, and cap at [`MAX_SPAM_HEADER_BYTES`] on a
 /// character boundary.
 fn unfold(value: &str) -> String {
-    let mut out = value
+    let joined = value
         .split(['\r', '\n'])
         .map(str::trim)
         .filter(|line| !line.is_empty())
         .collect::<Vec<_>>()
         .join(" ");
-    if out.len() > MAX_SPAM_HEADER_BYTES {
-        let mut end = MAX_SPAM_HEADER_BYTES;
-        while !out.is_char_boundary(end) {
+    truncated(joined, MAX_SPAM_HEADER_BYTES)
+}
+
+/// Cut `text` to at most `max` bytes, on a character boundary.
+fn truncated(mut text: String, max: usize) -> String {
+    if text.len() > max {
+        let mut end = max;
+        while !text.is_char_boundary(end) {
             end -= 1;
         }
-        out.truncate(end);
+        text.truncate(end);
     }
-    out
+    text
 }
 
 #[derive(Debug, Serialize)]
@@ -785,16 +793,16 @@ impl JmapClient {
     ///
     /// Stalwart 1.2 rejects an `inMailbox` filter whose value is not a valid
     /// id with `invalidArguments`, so an unknown folder is reported here with
-    /// the known names instead of being passed through as an id.
+    /// the known names instead of being passed through as an id. For tools
+    /// with the read scope; others use [`Self::resolve_folder_unlisted`].
     pub async fn resolve_folder(&self, folder: &str) -> Result<String, AppError> {
-        let mailboxes = self.list_mailboxes().await?;
-        find_folder(&mailboxes, folder).ok_or_else(|| {
-            let names: Vec<&str> = mailboxes.iter().map(|mb| mb.name.as_str()).collect();
-            AppError::NotFound(format!(
-                "Unknown folder '{folder}'. Known folders: {}",
-                names.join(", ")
-            ))
-        })
+        folder_id(&self.list_mailboxes().await?, folder, true)
+    }
+
+    /// [`Self::resolve_folder`] for tools without the read scope: the error
+    /// does not list the account's folders.
+    pub async fn resolve_folder_unlisted(&self, folder: &str) -> Result<String, AppError> {
+        folder_id(&self.list_mailboxes().await?, folder, false)
     }
 
     /// Resolve a mailbox by its JMAP role (e.g. "Inbox", "Junk", "Trash") to its ID
@@ -805,6 +813,19 @@ impl JmapClient {
             .find(|mb| mb.role.eq_ignore_ascii_case(role))
             .map(|mb| mb.id))
     }
+}
+
+/// The id of `folder`, or an error that names the known folders only when
+/// `list_known` is set.
+fn folder_id(
+    mailboxes: &[MailboxInfo],
+    folder: &str,
+    list_known: bool,
+) -> Result<String, AppError> {
+    find_folder(mailboxes, folder).ok_or_else(|| AppError::UnknownFolder {
+        folder: folder.to_string(),
+        known: list_known.then(|| mailboxes.iter().map(|mb| mb.name.clone()).collect()),
+    })
 }
 
 /// Match a folder argument against the mailboxes: exact id first, then the
@@ -955,13 +976,18 @@ fn email_to_detail(e: &email::Email) -> EmailDetail {
 
 /// Fill in the spam headers. They come from a second request, so failing to
 /// read them is logged and reported in the detail, never fatal for the message.
+/// Only a server refusal is reported with its reason; other errors can carry
+/// the internal JMAP URL, so their detail stays in the log.
 fn apply_spam_headers(detail: &mut EmailDetail, headers: Result<Vec<SpamHeader>, AppError>) {
     match headers {
         Ok(headers) => detail.spam_headers = headers,
         Err(e) => {
             tracing::warn!(email_id = %detail.id, error = %e, "Could not read spam headers");
             detail.spam_headers = Vec::new();
-            detail.spam_headers_error = Some(e.to_string());
+            detail.spam_headers_error = Some(match e {
+                AppError::Rejected(_) => e.to_string(),
+                _ => "Upstream request failed".to_string(),
+            });
         }
     }
 }
@@ -1472,13 +1498,25 @@ mod spam_header_tests {
         let mut detail = bare_detail();
         apply_spam_headers(
             &mut detail,
-            Err(AppError::JmapRequest("Email/get request failed".into())),
+            Err(AppError::JmapRequest(
+                "Email/get request failed: timeout for url (http://10.0.0.1:8080/jmap)".into(),
+            )),
         );
         assert!(detail.spam_headers.is_empty());
-        let error = detail.spam_headers_error.as_deref().expect("error");
-        assert!(error.contains("Email/get request failed"), "{error}");
+        assert_eq!(
+            detail.spam_headers_error.as_deref(),
+            Some("Upstream request failed")
+        );
         let out = serde_json::to_value(&detail).expect("json");
         assert!(out.get("spam_headers_error").is_some(), "{out}");
+
+        let mut refused = bare_detail();
+        apply_spam_headers(
+            &mut refused,
+            Err(AppError::Rejected("Email/get: forbidden".into())),
+        );
+        let error = refused.spam_headers_error.as_deref().expect("error");
+        assert!(error.contains("Email/get: forbidden"), "{error}");
 
         let mut ok = bare_detail();
         let header = SpamHeader {
@@ -1513,6 +1551,17 @@ mod spam_header_tests {
         let long = unfold(&"é".repeat(MAX_SPAM_HEADER_BYTES));
         assert!(long.len() <= MAX_SPAM_HEADER_BYTES);
         assert!(long.len() > MAX_SPAM_HEADER_BYTES - 2);
+    }
+
+    #[test]
+    fn spam_header_names_are_capped() {
+        let name = format!("X-Spam-{}", "é".repeat(MAX_SPAM_HEADER_NAME_BYTES));
+        let response = json!({"list": [{"id": "m1", "headers": [{"name": name, "value": "1"}]}]});
+        let headers = parse_spam_headers(response).expect("headers");
+        assert_eq!(headers.len(), 1);
+        assert!(headers[0].name.starts_with("X-Spam-"));
+        assert!(headers[0].name.len() <= MAX_SPAM_HEADER_NAME_BYTES);
+        assert!(headers[0].name.len() > MAX_SPAM_HEADER_NAME_BYTES - 2);
     }
 }
 
@@ -1550,6 +1599,25 @@ mod special_mailbox_tests {
 
         let named = vec![mailbox("x", "Junk", "None"), mailbox("y", "Spam", "Junk")];
         assert_eq!(find_folder(&named, "junk").as_deref(), Some("x"));
+    }
+
+    #[test]
+    fn unknown_folder_lists_known_folders_only_when_asked() {
+        let mailboxes = [
+            mailbox("a", "Inbox", "Inbox"),
+            mailbox("p", "Private", "None"),
+        ];
+        assert_eq!(folder_id(&mailboxes, "inbox", false).expect("known"), "a");
+
+        let message = |list_known| {
+            let err = folder_id(&mailboxes, "Spam", list_known).expect_err("unknown");
+            rmcp::ErrorData::from(err).message.to_string()
+        };
+        assert_eq!(message(false), "Unknown folder 'Spam'");
+        assert_eq!(
+            message(true),
+            "Unknown folder 'Spam'. Known folders: Inbox, Private"
+        );
     }
 
     #[test]

@@ -238,7 +238,7 @@ impl StalwartMcp {
     }
 
     #[tool(
-        description = "Destroy the account's own spam training samples (Stalwart 1.2+), either the given 'ids' (from spam_samples_list) or, with 'all: true', every sample of the account. This undoes the account's training: the classifier is rebuilt from the remaining samples on its next training run (until enough samples exist again only the rule-based filter scores mail). Cannot be undone; only do this when the user explicitly asks. Returns the number destroyed, per ID why a sample was not (samples of other accounts are never destroyed), and 'complete': false when samples remain, for example because one 'all' call stops after 50,000 samples; call again to continue. Requires 'spam_training' capability enabled in config."
+        description = "Destroy the account's own spam training samples (Stalwart 1.2+), either the given 'ids' (from spam_samples_list) or, with 'all: true', every sample of the account. This undoes the account's training: the classifier is rebuilt from the remaining samples on its next training run (until enough samples exist again only the rule-based filter scores mail). Cannot be undone; only do this when the user explicitly asks. Returns the number destroyed, per ID why a sample was not (samples of other accounts, and samples that cannot be confirmed as the account's own, are never destroyed), and 'complete': false when any sample failed or samples remain, for example because one 'all' call stops after 50,000 samples; call again to continue. Requires 'spam_training' capability enabled in config."
     )]
     pub async fn spam_samples_destroy(
         &self,

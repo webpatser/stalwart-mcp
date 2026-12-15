@@ -13,6 +13,7 @@
 use crate::secret::{GroupChild, MAX_PASSWORD_OUTPUT, Secret};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
+use std::env::consts::EXE_SUFFIX;
 use std::ffi::OsStr;
 use std::fmt;
 use std::io;
@@ -805,16 +806,17 @@ impl OnePassword {
         }
     }
 
-    /// The first executable `op` in the absolute entries of `path_var`, then
+    /// The first executable `op` (`op.exe` on Windows) in the absolute entries of `path_var`, then
     /// in `/opt/homebrew/bin` and `/usr/local/bin`. The path is kept as found
     /// (a Homebrew symlink survives upgrades).
     pub fn find(path_var: Option<&OsStr>) -> Option<Self> {
         path_var
             .into_iter()
             .flat_map(std::env::split_paths)
-            .filter(|dir| dir.is_absolute())
             .chain(OP_DIRS.iter().map(PathBuf::from))
-            .map(|dir| dir.join("op"))
+            // After the chain: on Windows `OP_DIRS` depend on the current drive.
+            .filter(|dir| dir.is_absolute())
+            .map(|dir| dir.join(format!("op{EXE_SUFFIX}")))
             .find(|candidate| is_executable_file(candidate))
             .and_then(|p| p.into_os_string().into_string().ok())
             .map(Self::new)
@@ -1269,6 +1271,21 @@ mod tests {
         assert!(!format!("{field:?}").contains(FAKE));
         let out = Sensitive(FAKE.as_bytes().to_vec());
         assert!(!format!("{out:?}").contains(FAKE));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn op_exe_is_found_on_path_on_windows() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        for name in ["op", "op.cmd"] {
+            std::fs::write(dir.path().join(name), "").expect("write");
+        }
+        let path_var = dir.path().as_os_str();
+        assert_eq!(OnePassword::find(Some(path_var)), None);
+        let op = dir.path().join("op.exe");
+        std::fs::write(&op, "").expect("write");
+        let found = OnePassword::find(Some(path_var)).expect("found");
+        assert_eq!(Path::new(found.program()), op);
     }
 
     #[cfg(unix)]

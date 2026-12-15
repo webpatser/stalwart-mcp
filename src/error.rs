@@ -18,6 +18,15 @@ pub enum AppError {
     #[error("Resource not found: {0}")]
     NotFound(String),
 
+    /// A folder argument that matches no mailbox. `known` carries the folder
+    /// names for callers that may read them. `Display` (and so the log) names
+    /// no folder; only the MCP client's message does.
+    #[error("Unknown folder")]
+    UnknownFolder {
+        folder: String,
+        known: Option<Vec<String>>,
+    },
+
     /// The server answered but refused the call or one of its objects (a JMAP
     /// method-level error or a SetError). Carries the server's own reason, which
     /// is passed on to the MCP client so it can act on it (for example a quota).
@@ -35,6 +44,13 @@ impl From<AppError> for ErrorData {
         tracing::warn!(error = %err, "Tool error");
         match err {
             AppError::NotFound(msg) => ErrorData::resource_not_found(msg, None),
+            AppError::UnknownFolder { folder, known } => {
+                let mut msg = format!("Unknown folder '{folder}'");
+                if let Some(known) = known {
+                    msg.push_str(&format!(". Known folders: {}", known.join(", ")));
+                }
+                ErrorData::resource_not_found(msg, None)
+            }
             AppError::Auth(_) => ErrorData::invalid_request("Authentication failed", None),
             AppError::Config(_) => ErrorData::internal_error("Server misconfigured", None),
             AppError::JmapConnection(_) => {
@@ -66,6 +82,21 @@ mod tests {
         let data = ErrorData::from(AppError::Refused("reserved name".into()));
         assert!(data.message.contains("Refused: reserved name"), "{data:?}");
         assert!(!data.message.contains("by the server"), "{data:?}");
+    }
+
+    #[test]
+    fn unknown_folder_lists_names_to_the_client_but_not_the_log() {
+        let err = AppError::UnknownFolder {
+            folder: "Spam".into(),
+            known: Some(vec!["Inbox".into(), "Private".into()]),
+        };
+        // `Display` is what the conversion logs.
+        assert_eq!(err.to_string(), "Unknown folder");
+        let data = ErrorData::from(err);
+        assert_eq!(
+            data.message,
+            "Unknown folder 'Spam'. Known folders: Inbox, Private"
+        );
     }
 
     #[test]

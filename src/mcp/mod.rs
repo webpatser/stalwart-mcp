@@ -159,19 +159,19 @@ impl ServerHandler for StalwartMcp {
             ResourceMatch::Accounts => {
                 resources::accounts_resource(&self.accounts, auth.restricted_account())
                     .await
-                    .map_err(|e| ErrorData::internal_error(e.to_string(), None))?
+                    .map_err(ErrorData::from)?
             }
             ResourceMatch::Folders { account } => {
                 auth.require_account(account)?;
                 resources::folders_resource(&self.accounts, Some(account))
                     .await
-                    .map_err(|e| ErrorData::internal_error(e.to_string(), None))?
+                    .map_err(ErrorData::from)?
             }
             ResourceMatch::Message { account, id } => {
                 auth.require_account(account)?;
                 resources::message_resource(&self.accounts, Some(account), id)
                     .await
-                    .map_err(|e| ErrorData::internal_error(e.to_string(), None))?
+                    .map_err(ErrorData::from)?
             }
         };
 
@@ -181,9 +181,173 @@ impl ServerHandler for StalwartMcp {
     }
 }
 
+/// An in-process JMAP server on loopback, so tests can run the real tool and
+/// resource handlers without a mail server.
+#[cfg(test)]
+pub(crate) mod test_support {
+    use super::*;
+    use crate::config::AccountConfig;
+    use axum::routing::{get, post};
+    use axum::{Json, Router};
+    use serde_json::{Value, json};
+
+    /// Mailboxes of the fake account, as `(id, name)`.
+    const MAILBOXES: [(&str, &str); 2] = [("a", "Inbox"), ("p", "Private")];
+
+    /// Answers `Mailbox/get` with [`MAILBOXES`] and any other call with an empty list.
+    async fn jmap_api(Json(request): Json<Value>) -> Json<Value> {
+        let calls = request["methodCalls"].as_array().expect("methodCalls");
+        let responses: Vec<Value> = calls
+            .iter()
+            .map(|call| {
+                let list: Vec<Value> = if call[0] == "Mailbox/get" {
+                    MAILBOXES
+                        .iter()
+                        .map(|(id, name)| json!({ "id": id, "name": name }))
+                        .collect()
+                } else {
+                    Vec::new()
+                };
+                let result = json!({
+                    "accountId": "acc", "state": "s", "list": list, "notFound": [],
+                });
+                json!([call[0], result, call[2]])
+            })
+            .collect();
+        Json(json!({ "methodResponses": responses, "sessionState": "s" }))
+    }
+
+    /// A server with one account, `test`. Its JMAP session comes from the fake
+    /// server; API calls go to `api_url`, or to the fake server when `None`.
+    pub(crate) async fn server(api_url: Option<&str>) -> StalwartMcp {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind");
+        let base = format!("http://{}", listener.local_addr().expect("address"));
+        let session = json!({
+            "capabilities": {},
+            "accounts": {"acc": {
+                "name": "test", "isPersonal": true, "isReadOnly": false, "accountCapabilities": {},
+            }},
+            "primaryAccounts": { "urn:ietf:params:jmap:mail": "acc" },
+            "username": "test",
+            "apiUrl": api_url.map_or_else(|| format!("{base}/api"), String::from),
+            "downloadUrl": format!("{base}/download/{{accountId}}/{{blobId}}/{{name}}?accept={{type}}"),
+            "uploadUrl": format!("{base}/upload/{{accountId}}"),
+            "eventSourceUrl":
+                format!("{base}/events?types={{types}}&closeafter={{closeafter}}&ping={{ping}}"),
+            "state": "s",
+        });
+        let router = Router::new()
+            .route(
+                "/.well-known/jmap",
+                get(move || async move { Json(session) }),
+            )
+            .route("/api", post(jmap_api));
+        tokio::spawn(async move { axum::serve(listener, router).await });
+
+        #[cfg(not(windows))]
+        let echo = ["/bin/echo", "test"];
+        #[cfg(windows)]
+        let echo = ["C:/Windows/System32/cmd.exe", "/C", "echo test"];
+        let account = AccountConfig {
+            name: "test".into(),
+            url: base,
+            username: "test".into(),
+            password_env: None,
+            password_command: Some(echo.map(String::from).to_vec()),
+        };
+        let accounts = AccountManager::connect_all(&[account], None)
+            .await
+            .expect("connect to the fake JMAP server");
+        StalwartMcp::new(
+            accounts,
+            Capabilities::default(),
+            NotificationsConfig {
+                enabled: false,
+                ping_interval: 30,
+            },
+            Transport::Stdio,
+        )
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use rmcp::ServiceExt;
+    use serde_json::{Value, json};
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+
+    /// Send one request to `server` over an initialized MCP session and return
+    /// the JSON-RPC response as the client sees it.
+    async fn request(server: StalwartMcp, method: &str, params: Value) -> Value {
+        let (client, server_io) = tokio::io::duplex(64 * 1024);
+        tokio::spawn(async move {
+            if let Ok(running) = server.serve(server_io).await {
+                let _ = running.waiting().await;
+            }
+        });
+        let (read, mut write) = tokio::io::split(client);
+        let mut lines = BufReader::new(read).lines();
+        let initialize = json!({
+            "protocolVersion": "2025-03-26",
+            "capabilities": {},
+            "clientInfo": { "name": "test", "version": "0" },
+        });
+        for message in [
+            json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": initialize }),
+            json!({ "jsonrpc": "2.0", "method": "notifications/initialized" }),
+            json!({ "jsonrpc": "2.0", "id": 2, "method": method, "params": params }),
+        ] {
+            let line = format!("{message}\n");
+            write.write_all(line.as_bytes()).await.expect("write");
+        }
+        let response = async {
+            while let Some(line) = lines.next_line().await.expect("read") {
+                let message: Value = serde_json::from_str(&line).expect("json");
+                if message["id"] == 2 {
+                    return message;
+                }
+            }
+            panic!("connection closed without a response");
+        };
+        tokio::time::timeout(std::time::Duration::from_secs(10), response)
+            .await
+            .expect("response in time")
+    }
+
+    async fn read_resource(server: StalwartMcp, uri: &str) -> Value {
+        request(server, "resources/read", json!({ "uri": uri })).await
+    }
+
+    #[tokio::test]
+    async fn resource_errors_hide_the_jmap_url() {
+        for uri in ["mail://test/folders", "mail://test/messages/m1"] {
+            // Nothing listens on port 1.
+            let server = test_support::server(Some("http://127.0.0.1:1/internal-jmap")).await;
+            let response = read_resource(server, uri).await;
+            assert_eq!(
+                response["error"]["message"], "Upstream request failed",
+                "{uri}: {response}"
+            );
+            let text = response.to_string();
+            assert!(!text.contains("127.0.0.1"), "{uri}: {text}");
+            assert!(!text.contains("internal-jmap"), "{uri}: {text}");
+        }
+    }
+
+    #[tokio::test]
+    async fn resource_not_found_errors_stay_useful() {
+        for (uri, message) in [
+            ("mail://test/messages/missing", "Email not found"),
+            ("mail://other/folders", "Account 'other' not found"),
+        ] {
+            let response = read_resource(test_support::server(None).await, uri).await;
+            assert_eq!(response["error"]["message"], message, "{uri}: {response}");
+            assert_eq!(response["error"]["code"], -32002, "{uri}: {response}");
+        }
+    }
 
     #[test]
     fn server_info_reports_this_crate() {

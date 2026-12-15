@@ -2,6 +2,8 @@
 //! permission check for config files that contain a command.
 
 use crate::error::AppError;
+use crate::secret_store::is_executable_file;
+use std::ffi::OsStr;
 use std::fmt;
 use std::io;
 use std::path::Path;
@@ -65,6 +67,10 @@ fn wipe(mut bytes: Vec<u8>) {
 pub enum PasswordCommandError {
     #[error("password_command is empty")]
     EmptyArgv,
+    /// The program was refused or not found (Windows only, see
+    /// [`run_password_command`]).
+    #[error("{0}")]
+    Program(String),
     #[error("could not start the command: {0}")]
     Spawn(io::Error),
     #[error("could not read the command's output: {0}")]
@@ -87,7 +93,116 @@ pub enum PasswordCommandError {
     },
 }
 
+/// A program name after the platform's naming rules were applied.
+#[derive(Debug, PartialEq, Eq)]
+enum ProgramName {
+    /// A path, absolute or relative to the current directory.
+    Path(String),
+    /// A bare name, to be looked up on `PATH`.
+    Bare(String),
+}
+
+/// Split `program` into a path or a bare name. Pure string logic, so the
+/// `windows` rules can be tested on every platform.
+///
+/// Elsewhere only `/` makes a path. On Windows both separators do, and only
+/// `.exe` files are accepted, with `.exe` added to a name without an
+/// extension: `.bat` and `.cmd` files run through `cmd.exe`, which has no safe
+/// argument quoting, and for any other name the program that starts could
+/// differ from the file that was checked. `C:pw.exe` is refused because it
+/// depends on the current directory of drive C.
+fn program_name(program: &str, windows: bool) -> Result<ProgramName, String> {
+    if !windows {
+        return Ok(if program.contains('/') {
+            ProgramName::Path(program.to_string())
+        } else {
+            ProgramName::Bare(program.to_string())
+        });
+    }
+    let is_separator = |c: char| c == '/' || c == '\\';
+    let mut chars = program.chars();
+    if chars.next().is_some_and(|c| c.is_ascii_alphabetic())
+        && chars.next() == Some(':')
+        && !chars.next().is_some_and(is_separator)
+    {
+        return Err(format!(
+            "password command program '{program}' is relative to the current directory of its \
+             drive; give its absolute path"
+        ));
+    }
+    let file_name = program.rsplit(is_separator).next().unwrap_or_default();
+    if file_name.contains(':') {
+        return Err(format!(
+            "password command program '{program}' has a ':' in its file name, which names an \
+             alternate data stream; give the path of an .exe file"
+        ));
+    }
+    let name = match file_name.rsplit_once('.') {
+        Some((_, extension)) if extension.eq_ignore_ascii_case("exe") => program.to_string(),
+        None if !file_name.is_empty() => format!("{program}.exe"),
+        _ => {
+            return Err(format!(
+                "password command program '{program}' is not an .exe file; batch files and other \
+                 scripts are not run, so name the .exe of their interpreter and pass the script \
+                 as an argument"
+            ));
+        }
+    };
+    Ok(if program.contains(is_separator) {
+        ProgramName::Path(name)
+    } else {
+        ProgramName::Bare(name)
+    })
+}
+
+/// Resolve `program` to an absolute path: a path is taken as is (relative to
+/// `cwd`), a bare name is looked up in the absolute entries of `path_var`, and
+/// never in `cwd`. The result must be an executable regular file. What counts
+/// as a path, and the `.exe` rules on Windows, are in [`program_name`].
+pub fn resolve_program(
+    program: &str,
+    path_var: Option<&OsStr>,
+    cwd: &Path,
+) -> Result<String, String> {
+    if program.is_empty() {
+        return Err("--password-command has an empty program".into());
+    }
+    let found = match program_name(program, cfg!(windows))? {
+        ProgramName::Path(path) => {
+            // `join` keeps an absolute path as is.
+            let candidate = cwd.join(path);
+            if !is_executable_file(&candidate) {
+                return Err(format!(
+                    "password command program {} is not an executable file",
+                    candidate.display()
+                ));
+            }
+            candidate
+        }
+        ProgramName::Bare(name) => path_var
+            .into_iter()
+            .flat_map(std::env::split_paths)
+            .filter(|dir| dir.is_absolute())
+            .map(|dir| dir.join(&name))
+            .find(|candidate| is_executable_file(candidate))
+            .ok_or_else(|| {
+                format!(
+                    "password command program '{program}' was not found on PATH; give its \
+                     absolute path"
+                )
+            })?,
+    };
+    found
+        .into_os_string()
+        .into_string()
+        .map_err(|_| "the password command path is not valid UTF-8".into())
+}
+
 /// Run `argv` without a shell and return its stdout as the password.
+///
+/// On Windows a program from a hand-written config goes through
+/// [`resolve_program`] first, because the system's own search also covers the
+/// directory of this binary and relative `PATH` entries.
 ///
 /// stdin is null; stdout is capped at [`MAX_PASSWORD_OUTPUT`] bytes and one
 /// trailing `\n` or `\r\n` is stripped. The child, and on Unix its whole
@@ -101,6 +216,14 @@ pub async fn run_password_command(
     if program.is_empty() {
         return Err(PasswordCommandError::EmptyArgv);
     }
+
+    let program = if cfg!(windows) {
+        let cwd = std::env::current_dir().map_err(PasswordCommandError::Spawn)?;
+        resolve_program(program, std::env::var_os("PATH").as_deref(), &cwd)
+            .map_err(PasswordCommandError::Program)?
+    } else {
+        program.clone()
+    };
 
     let mut command = Command::new(program);
     command
@@ -363,12 +486,179 @@ fn parent_dirs(path: &Path) -> Result<Vec<std::path::PathBuf>, AppError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::env::consts::EXE_SUFFIX;
+    use std::path::PathBuf;
     use std::time::Instant;
 
     const FAKE: &str = "not-a-real-password";
 
+    #[test]
+    fn resolve_program_uses_absolute_path_entries_only() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let cwd = dir.path();
+        let bin = cwd.join("bin");
+        std::fs::create_dir(&bin).expect("mkdir");
+        let tool = bin.join(format!("tool{EXE_SUFFIX}"));
+        std::fs::write(&tool, "").expect("write");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&tool, std::fs::Permissions::from_mode(0o700)).expect("chmod");
+        }
+        let path_var =
+            std::env::join_paths([Path::new("relative/bin"), &cwd.join("missing"), &bin])
+                .expect("path");
+        let resolve = |program: &str, path_var: Option<&OsStr>| {
+            resolve_program(program, path_var, cwd).map(PathBuf::from)
+        };
+        assert_eq!(resolve("tool", Some(&path_var)).expect("on PATH"), tool);
+        let absolute = format!("{}/bin/tool", cwd.display());
+        assert_eq!(resolve(&absolute, None).expect("absolute"), tool);
+        assert_eq!(resolve("bin/tool", None).expect("relative to cwd"), tool);
+        let err = resolve("stalwart-mcp-no-such-program", Some(&path_var)).expect_err("missing");
+        assert!(err.contains("not found on PATH"), "{err}");
+        assert!(resolve("tool", None).is_err());
+        // A bare name is never taken from the current directory.
+        assert!(resolve_program("tool", None, &bin).is_err());
+        assert!(resolve("", Some(&path_var)).is_err());
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let plain = dir.path().join("plain");
+            std::fs::write(&plain, "").expect("write");
+            std::fs::set_permissions(&plain, std::fs::Permissions::from_mode(0o644))
+                .expect("chmod");
+            let err = resolve_program(plain.to_str().expect("utf8"), None, cwd)
+                .expect_err("not executable");
+            assert!(err.contains("not an executable file"), "{err}");
+            let only_dir = std::ffi::OsString::from(dir.path());
+            assert!(resolve_program("plain", Some(&only_dir), cwd).is_err());
+        }
+    }
+
+    #[test]
+    fn program_name_windows_rules() {
+        let path = |p: &str| Ok(ProgramName::Path(p.to_string()));
+        let bare = |p: &str| Ok(ProgramName::Bare(p.to_string()));
+        let windows = |p: &str| program_name(p, true);
+        assert_eq!(windows("pass"), bare("pass.exe"));
+        assert_eq!(windows("pw.EXE"), bare("pw.EXE"));
+        for program in [
+            r"C:\x\pw.exe",
+            "C:/Windows/System32/cmd.exe",
+            r"bin\pw.exe",
+            "bin/pw.exe",
+            r".\pw.exe",
+            r"\\server\share\pw.exe",
+            r"\\?\C:\x\pw.exe",
+        ] {
+            assert_eq!(windows(program), path(program), "{program}");
+        }
+        assert_eq!(windows(r"C:\my.dir\pw"), path(r"C:\my.dir\pw.exe"));
+
+        for program in ["C:pw.exe", "c:pw", r"C:bin\pw.exe", "C:"] {
+            let err = windows(program).expect_err(program);
+            assert!(err.contains("current directory of its drive"), "{err}");
+        }
+        for program in [
+            "pw.bat:x.exe",
+            "pw:x",
+            "pw.exe:x.exe",
+            r"bin\pw.bat:x.exe",
+            r"C:\x\pw:x",
+            r"\\server\share\pw:x.exe",
+            r"\\?\C:\x\pw.bat:x.exe",
+        ] {
+            let err = windows(program).expect_err(program);
+            assert!(err.contains("alternate data stream"), "{err}");
+        }
+        // Windows ignores trailing dots and spaces, so these name batch files too.
+        for program in [
+            "pw.bat",
+            r"C:\x\pw.CMD",
+            "pw.cmd.",
+            "pw.bat ",
+            "pw.exe ",
+            "pw.ps1",
+            "pw.",
+            "..",
+            r"C:\x\",
+        ] {
+            let err = windows(program).expect_err(program);
+            assert!(err.contains("is not an .exe file"), "{err}");
+        }
+    }
+
+    #[test]
+    fn program_name_elsewhere_only_splits_on_slash() {
+        for program in ["pass", "pw.bat", r"bin\pw", "C:pw.exe"] {
+            let expected = ProgramName::Bare(program.to_string());
+            assert_eq!(program_name(program, false), Ok(expected));
+        }
+        let expected = ProgramName::Path("bin/pw".to_string());
+        assert_eq!(program_name("bin/pw", false), Ok(expected));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn resolve_program_finds_exe_files_only_on_windows() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let cwd = dir.path();
+        let bin = cwd.join("bin");
+        std::fs::create_dir(&bin).expect("mkdir");
+        for name in ["pw", "pw.bat", "pw.cmd", "pw.exe", "only.cmd"] {
+            std::fs::write(bin.join(name), "").expect("write");
+        }
+        let exe = bin.join("pw.exe");
+        let path_var = bin.as_os_str();
+        let resolve =
+            |program: &str| resolve_program(program, Some(path_var), cwd).map(PathBuf::from);
+        let absolute = exe.to_str().expect("utf8").to_string();
+        let no_extension = absolute.trim_end_matches(".exe").to_string();
+        for program in [
+            "pw",
+            "pw.exe",
+            r"bin\pw.exe",
+            r"bin\pw",
+            "bin/pw",
+            &absolute,
+            &no_extension,
+        ] {
+            let found = resolve(program).expect(program);
+            assert!(found.is_absolute(), "{}", found.display());
+            assert_eq!(found, exe, "{program}");
+        }
+        for program in ["only", "pw.bat", "only.cmd", r"bin\only", r".\pw.exe"] {
+            assert!(resolve(program).is_err(), "{program}");
+        }
+    }
+
+    /// A bare name in the config is looked up on `PATH`, and a batch file is
+    /// refused before anything starts.
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn run_password_command_resolves_the_program_on_windows() {
+        let argv = ["cmd", "/C", "echo", FAKE].map(String::from);
+        let secret = run_password_command(&argv, Duration::from_secs(10))
+            .await
+            .expect("password");
+        assert_eq!(secret.expose(), FAKE);
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let batch = dir.path().join("pw.bat");
+        std::fs::write(&batch, "@echo x\r\n").expect("write");
+        let argv = [batch.to_str().expect("utf8").to_string()];
+        let err = run_password_command(&argv, Duration::from_secs(10))
+            .await
+            .expect_err("batch file");
+        assert!(matches!(err, PasswordCommandError::Program(_)), "{err}");
+    }
+
     /// Runs `body` with `/bin/sh <script>`, so the script itself is never exec'd
-    /// (avoids "text file busy" races on Linux).
+    /// (avoids "text file busy" races on Linux). The scripts need a POSIX shell;
+    /// on Windows the `config` and `cli::account` tests run commands instead.
+    #[cfg(unix)]
     async fn run_script(body: &str, timeout: Duration) -> Result<Secret, PasswordCommandError> {
         let dir = tempfile::tempdir().expect("tempdir");
         let path = dir.path().join("cmd.sh");
@@ -377,16 +667,19 @@ mod tests {
         run_password_command(&argv, timeout).await
     }
 
+    #[cfg(unix)]
     async fn run(body: &str) -> Result<Secret, PasswordCommandError> {
         run_script(body, Duration::from_secs(10)).await
     }
 
+    #[cfg(unix)]
     #[tokio::test]
     async fn prints_a_password() {
         let secret = run(&format!("printf '%s' '{FAKE}'\n")).await.expect("ok");
         assert_eq!(secret.expose(), FAKE);
     }
 
+    #[cfg(unix)]
     #[tokio::test]
     async fn strips_one_trailing_newline() {
         let secret = run(&format!("printf '%s\\n' '{FAKE}'\n"))
@@ -403,6 +696,7 @@ mod tests {
         assert_eq!(secret.expose(), format!("{FAKE}\n"));
     }
 
+    #[cfg(unix)]
     #[tokio::test]
     async fn non_zero_exit_reports_status_and_first_stderr_line_only() {
         let err = run(&format!(
@@ -418,6 +712,7 @@ mod tests {
         assert!(!msg.contains(FAKE), "{msg}");
     }
 
+    #[cfg(unix)]
     #[tokio::test]
     async fn stderr_is_cleaned_and_capped() {
         let err = run("printf '\\033[31mred\\tx\\n' >&2\nexit 1\n")
@@ -445,6 +740,7 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
     #[tokio::test]
     async fn refuses_huge_output() {
         let err = run("head -c 1048576 /dev/zero | tr '\\000' a\n")
@@ -456,7 +752,11 @@ mod tests {
     #[tokio::test]
     async fn kills_a_command_past_the_timeout() {
         let started = Instant::now();
-        let err = run_script("exec sleep 30\n", Duration::from_millis(300))
+        #[cfg(not(windows))]
+        let argv = ["/bin/sh", "-c", "exec sleep 30"];
+        #[cfg(windows)]
+        let argv = ["C:/Windows/System32/ping.exe", "-n", "30", "127.0.0.1"];
+        let err = run_password_command(&argv.map(String::from), Duration::from_millis(300))
             .await
             .expect_err("timeout");
         assert!(matches!(err, PasswordCommandError::Timeout(_)), "{err}");
@@ -504,6 +804,7 @@ mod tests {
         assert!(gone(pid).await, "the background sleep survived");
     }
 
+    #[cfg(unix)]
     #[tokio::test]
     async fn refuses_empty_output() {
         let err = run("exit 0\n").await.expect_err("empty");
@@ -528,6 +829,10 @@ mod tests {
         )
         .await
         .expect_err("missing");
+        // On Windows the lookup refuses it before anything is spawned.
+        #[cfg(windows)]
+        assert!(matches!(err, PasswordCommandError::Program(_)), "{err}");
+        #[cfg(not(windows))]
         assert!(matches!(err, PasswordCommandError::Spawn(_)), "{err}");
     }
 

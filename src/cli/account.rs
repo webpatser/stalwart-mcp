@@ -26,14 +26,15 @@ use crate::config_edit::{
     AccountEntry, AccountUpdate, ConfigDocument, DefaultAccountChange, PasswordSetting,
 };
 use crate::secret::{
-    DEFAULT_COMMAND_TIMEOUT, Secret, program_permission_warnings, run_password_command,
+    DEFAULT_COMMAND_TIMEOUT, Secret, program_permission_warnings, resolve_program,
+    run_password_command,
 };
 use crate::secret_store::{
     CreatedItem, KEYCHAIN_SERVICE, Keychain, NewLogin, OnePassword, OpAccount, OpReference,
-    SecretStores, StoreError, check_keychain_password, is_executable_file, matching_items,
+    SecretStores, StoreError, check_keychain_password, matching_items,
 };
 use clap::{Args, Subcommand, ValueEnum};
-use std::ffi::OsStr;
+use std::env::consts::EXE_SUFFIX;
 use std::fmt;
 use std::io::Write;
 use std::path::Path;
@@ -628,7 +629,8 @@ pub async fn choose_source(
                 .ok_or_else(|| CliError::Usage("--password-command is empty".into()))?;
             let cwd = std::env::current_dir()
                 .map_err(|e| CliError::Usage(format!("cannot read the current directory: {e}")))?;
-            let resolved = resolve_program(program, std::env::var_os("PATH").as_deref(), &cwd)?;
+            let resolved = resolve_program(program, std::env::var_os("PATH").as_deref(), &cwd)
+                .map_err(CliError::Usage)?;
             argv[0] = resolved;
             Ok(Some(ChosenSource::Command(argv)))
         }
@@ -914,53 +916,6 @@ async fn reference_source(
     Ok(ChosenSource::OnePasswordItem(
         op.read_command(account, &resolved),
     ))
-}
-
-/// Resolve `program` to an absolute path: a path with a `/` is taken as is
-/// (relative to `cwd`), a bare name is looked up in the absolute entries of
-/// `path_var`. The result must be an executable regular file.
-pub fn resolve_program(
-    program: &str,
-    path_var: Option<&OsStr>,
-    cwd: &Path,
-) -> Result<String, CliError> {
-    if program.is_empty() {
-        return Err(CliError::Usage(
-            "--password-command has an empty program".into(),
-        ));
-    }
-    let found = if program.contains('/') {
-        let candidate = Path::new(program);
-        let candidate = if candidate.is_absolute() {
-            candidate.to_path_buf()
-        } else {
-            cwd.join(candidate)
-        };
-        if !is_executable_file(&candidate) {
-            return Err(CliError::Usage(format!(
-                "password command program {} is not an executable file",
-                candidate.display()
-            )));
-        }
-        candidate
-    } else {
-        path_var
-            .into_iter()
-            .flat_map(std::env::split_paths)
-            .filter(|dir| dir.is_absolute())
-            .map(|dir| dir.join(program))
-            .find(|candidate| is_executable_file(candidate))
-            .ok_or_else(|| {
-                CliError::Usage(format!(
-                    "password command program '{program}' was not found on PATH; give its \
-                     absolute path"
-                ))
-            })?
-    };
-    found
-        .into_os_string()
-        .into_string()
-        .map_err(|_| CliError::Usage("the password command path is not valid UTF-8".into()))
 }
 
 /// New and renamed account names: `[A-Za-z0-9_-]{1,64}`.
@@ -1712,7 +1667,9 @@ impl SourceDescription {
                     })
                     .unwrap_or_default();
                 let action = argv.get(1).map(String::as_str);
-                match (program.as_str(), action) {
+                // The stored path ends in `op.exe` on Windows.
+                let tool = program.strip_suffix(EXE_SUFFIX).unwrap_or(&program);
+                match (tool, action) {
                     ("op", Some("read")) => Self::OnePassword,
                     ("security", Some("find-generic-password")) => Self::Keychain,
                     _ => Self::Command(program),
@@ -1980,18 +1937,30 @@ mod tests {
         }
     }
 
+    /// The shell for command sources, and the name `account list` shows for it.
+    #[cfg(not(windows))]
+    const SHELL: (&str, &str) = ("/bin/sh", "sh");
+    #[cfg(windows)]
+    const SHELL: (&str, &str) = ("C:/Windows/System32/cmd.exe", "cmd.exe");
+
+    /// A variable that is set on every platform (`HOME` is not on Windows).
+    const SET_VAR: &str = "PATH";
+
+    /// Flags for a password command that runs `script` in [`SHELL`].
+    fn shell_flags(script: &str) -> Vec<String> {
+        let run = if cfg!(windows) { "/C" } else { "-c" };
+        [SHELL.0, run, script]
+            .into_iter()
+            .flat_map(|arg| ["--password-command".to_string(), arg.to_string()])
+            .collect()
+    }
+
     fn command_flags() -> Vec<String> {
-        [
-            "--password-command",
-            "/bin/sh",
-            "--password-command",
-            "-c",
-            "--password-command",
-        ]
-        .map(String::from)
-        .into_iter()
-        .chain([format!("printf %s {FAKE}")])
-        .collect()
+        if cfg!(windows) {
+            shell_flags(&format!("echo {FAKE}"))
+        } else {
+            shell_flags(&format!("printf %s {FAKE}"))
+        }
     }
 
     fn add_flags(name: &str) -> Vec<String> {
@@ -2074,7 +2043,8 @@ mod tests {
         let (result, out) =
             run_with(&add_flags("work"), &path, &mut Script::offline(), &verifier).await;
         assert!(result.expect("add"), "{out}");
-        assert!(out.contains("Added account 'work' (command sh)"), "{out}");
+        let added = format!("Added account 'work' (command {})", SHELL.1);
+        assert!(out.contains(&added), "{out}");
         assert!(out.contains("'work' is the default account"), "{out}");
         assert!(!out.contains(FAKE), "{out}");
         assert_eq!(verifier.calls(), ["work|work@example.com|true"]);
@@ -2085,7 +2055,7 @@ mod tests {
             .password_command
             .clone()
             .expect("command");
-        assert_eq!(argv[0], "/bin/sh");
+        assert_eq!(argv[0], SHELL.0);
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
@@ -2138,6 +2108,11 @@ mod tests {
         assert!(!path.parent().expect("dir").exists());
 
         // A failing password command also writes nothing.
+        let failing = if cfg!(windows) {
+            format!("echo {FAKE}& echo denied>&2& exit 4")
+        } else {
+            format!("printf %s {FAKE}; echo denied >&2; exit 4")
+        };
         let flags: Vec<String> = [
             "add",
             "--name",
@@ -2146,18 +2121,11 @@ mod tests {
             "https://mail.example.com",
             "--username",
             "u@example.com",
-            "--password-command",
-            "/bin/sh",
-            "--password-command",
-            "-c",
-            "--password-command",
+            "--yes",
         ]
         .map(String::from)
         .into_iter()
-        .chain([
-            format!("printf %s {FAKE}; echo denied >&2; exit 4"),
-            "--yes".into(),
-        ])
+        .chain(shell_flags(&failing))
         .collect();
         let (result, _) = run_with(&flags, &path, &mut Script::offline(), &verifier).await;
         let err = result.expect_err("command fails").to_string();
@@ -2268,7 +2236,7 @@ mod tests {
             "https://mail.example.com",
             "u@example.com",
             "env",
-            "HOME",
+            SET_VAR,
             "y",
         ]);
         let (result, out) = run_with(&["add".to_string()], &path, &mut script, &verifier).await;
@@ -2276,7 +2244,7 @@ mod tests {
         assert_eq!(script.questions.len(), 6, "{:?}", script.questions);
         assert!(script.questions.iter().all(|q| !q.contains(FAKE)));
         let config = AppConfig::load(Some(&path)).expect("load");
-        assert_eq!(config.accounts[0].password_env.as_deref(), Some("HOME"));
+        assert_eq!(config.accounts[0].password_env.as_deref(), Some(SET_VAR));
         assert_eq!(verifier.calls(), ["work|u@example.com|false"]);
 
         // Declining the confirmation writes nothing.
@@ -2285,7 +2253,7 @@ mod tests {
             "https://mail.example.com",
             "u@example.com",
             "env",
-            "HOME",
+            SET_VAR,
             "n",
         ]);
         let before = std::fs::read_to_string(&path).expect("read");
@@ -2419,8 +2387,9 @@ mod tests {
         doc.save().expect("save");
 
         let text = run_ok(&["list"], &path, &verifier).await;
+        let command = format!("command {}", SHELL.1);
         for expected in [
-            "command sh",
+            command.as_str(),
             "env MY_PASSWORD",
             "env STALWART_PASSWORD",
             "1password",
@@ -2445,7 +2414,7 @@ mod tests {
             .map(|a| a["password_source"]["kind"].as_str().expect("kind"))
             .collect();
         assert_eq!(kinds, ["command", "env", "env", "1password", "keychain"]);
-        assert_eq!(accounts[0]["password_source"]["program"], "sh");
+        assert_eq!(accounts[0]["password_source"]["program"], SHELL.1);
         assert_eq!(accounts[0]["default"], true);
         assert_eq!(accounts[1]["password_source"]["variable"], "MY_PASSWORD");
         assert_eq!(accounts[1]["default"], false);
@@ -2542,19 +2511,20 @@ mod tests {
         assert_eq!(verifier.calls()[calls], "b|new@example.com|true");
 
         let out = run_ok(
-            &["edit", "b", "--password-env", "HOME", "--default", "--yes"],
+            &["edit", "b", "--password-env", SET_VAR, "--default", "--yes"],
             &path,
             &verifier,
         )
         .await;
-        assert!(out.contains("Password source: env HOME"), "{out}");
+        let source = format!("Password source: env {SET_VAR}");
+        assert!(out.contains(&source), "{out}");
         assert_eq!(verifier.calls().len(), calls + 2);
         let config = AppConfig::load(Some(&path)).expect("load");
         assert_eq!(config.default_account.as_deref(), Some("b"));
         let b = &config.accounts[1];
         assert_eq!(
             (b.password_env.as_deref(), b.password_command.is_none()),
-            (Some("HOME"), true)
+            (Some(SET_VAR), true)
         );
 
         // --no-verify skips the check.
@@ -2789,49 +2759,6 @@ mod tests {
     }
 
     #[test]
-    fn resolve_program_uses_absolute_path_entries_only() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let path_var = std::ffi::OsString::from(format!(
-            "relative/bin:{}:/bin:/usr/bin",
-            dir.path().join("missing").display()
-        ));
-        let cwd = Path::new("/");
-        assert_eq!(
-            resolve_program("sh", Some(&path_var), cwd).expect("sh"),
-            "/bin/sh"
-        );
-        assert_eq!(
-            resolve_program("/bin/sh", None, cwd).expect("absolute"),
-            "/bin/sh"
-        );
-        assert_eq!(
-            resolve_program("bin/sh", None, cwd).expect("relative to cwd"),
-            "/bin/sh"
-        );
-        let err = resolve_program("stalwart-mcp-no-such-program", Some(&path_var), cwd)
-            .expect_err("missing")
-            .to_string();
-        assert!(err.contains("not found on PATH"), "{err}");
-        assert!(resolve_program("sh", None, cwd).is_err());
-        assert!(resolve_program("", Some(&path_var), cwd).is_err());
-
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let plain = dir.path().join("plain");
-            std::fs::write(&plain, "").expect("write");
-            std::fs::set_permissions(&plain, std::fs::Permissions::from_mode(0o644))
-                .expect("chmod");
-            let err = resolve_program(plain.to_str().expect("utf8"), None, cwd)
-                .expect_err("not executable")
-                .to_string();
-            assert!(err.contains("not an executable file"), "{err}");
-            let only_dir = std::ffi::OsString::from(dir.path());
-            assert!(resolve_program("plain", Some(&only_dir), cwd).is_err());
-        }
-    }
-
-    #[test]
     fn source_description_recognises_store_shapes() {
         let cmd = |argv: &[&str]| {
             SourceDescription::of(&PasswordSetting::Command(
@@ -2840,6 +2767,11 @@ mod tests {
         };
         assert_eq!(
             cmd(&["/usr/local/bin/op", "read", "-n", "op://x"]),
+            SourceDescription::OnePassword
+        );
+        #[cfg(windows)]
+        assert_eq!(
+            cmd(&[r"C:\Tools\op.exe", "read", "-n", "op://x"]),
             SourceDescription::OnePassword
         );
         assert_eq!(
