@@ -1860,6 +1860,7 @@ mod tests {
             }
         }
 
+        #[cfg(unix)]
         fn with_stdin(password: &str) -> Self {
             Self {
                 stdin: Some(password.to_string()),
@@ -1940,17 +1941,25 @@ mod tests {
     /// The shell for command sources, and the name `account list` shows for it.
     #[cfg(not(windows))]
     const SHELL: (&str, &str) = ("/bin/sh", "sh");
+    /// With backslashes: `cmd.exe` scans its whole command line for switches and
+    /// reads the `/c` of `/cmd.exe` as one.
     #[cfg(windows)]
-    const SHELL: (&str, &str) = ("C:/Windows/System32/cmd.exe", "cmd.exe");
+    const SHELL: (&str, &str) = (r"C:\Windows\System32\cmd.exe", "cmd.exe");
 
     /// A variable that is set on every platform (`HOME` is not on Windows).
     const SET_VAR: &str = "PATH";
 
-    /// Flags for a password command that runs `script` in [`SHELL`].
+    /// Flags for a password command that runs `script` in [`SHELL`]. `cmd.exe`
+    /// gets one argument per word, so none is quoted: it has its own quote rules.
     fn shell_flags(script: &str) -> Vec<String> {
-        let run = if cfg!(windows) { "/C" } else { "-c" };
-        [SHELL.0, run, script]
+        let (run, script) = if cfg!(windows) {
+            ("/C", script.split(' ').collect())
+        } else {
+            ("-c", vec![script])
+        };
+        [SHELL.0, run]
             .into_iter()
+            .chain(script)
             .flat_map(|arg| ["--password-command".to_string(), arg.to_string()])
             .collect()
     }

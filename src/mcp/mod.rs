@@ -248,8 +248,9 @@ pub(crate) mod test_support {
 
         #[cfg(not(windows))]
         let echo = ["/bin/echo", "test"];
+        // Backslashes, because `cmd.exe` would read the `/c` of `/cmd.exe` as a switch.
         #[cfg(windows)]
-        let echo = ["C:/Windows/System32/cmd.exe", "/C", "echo test"];
+        let echo = [r"C:\Windows\System32\cmd.exe", "/C", "echo", "test"];
         let account = AccountConfig {
             name: "test".into(),
             url: base,

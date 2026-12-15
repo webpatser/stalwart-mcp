@@ -756,12 +756,20 @@ mod tests {
             "-c".into(),
             format!("printf '%s' '{FAKE}'; echo denied >&2; exit 1"),
         ];
+        // Backslashes and one argument per word: `cmd.exe` would read the `/c` of
+        // `/cmd.exe` as a switch, and has its own rules for quoted arguments.
         #[cfg(windows)]
         let argv = [
-            "C:/Windows/System32/cmd.exe".to_string(),
-            "/C".into(),
-            format!("echo {FAKE}& echo denied>&2& exit 1"),
-        ];
+            r"C:\Windows\System32\cmd.exe",
+            "/C",
+            "echo",
+            &format!("{FAKE}&"),
+            "echo",
+            "denied>&2&",
+            "exit",
+            "1",
+        ]
+        .map(String::from);
         let account = AccountConfig {
             name: "work".into(),
             url: "https://mail.example.com".into(),
