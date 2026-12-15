@@ -1,7 +1,7 @@
 //! The account's own spam training samples (`x:SpamTrainingSample`,
 //! capability `urn:stalwart:jmap`, Stalwart 1.2+).
 //!
-//! Checked against Stalwart 1.2.4 (`crates/jmap/src/registry/mapping/spam_sample.rs`,
+//! Checked against Stalwart 1.3.0, whose handlers match 1.2.4 here (`crates/jmap/src/registry/mapping/spam_sample.rs`,
 //! `registry/src/schema/structs.rs`, `crates/common/src/auth/permissions.rs`):
 //! - Properties: `from` and `subject` (filled in by the server), `blobId`,
 //!   `isSpam`, `accountId`, `expiresAt` and `deleteAfterUse`.

@@ -43,7 +43,7 @@ import urllib.parse
 import urllib.request
 from datetime import datetime, timedelta, timezone
 
-VERSION = "1.1.1-5"
+VERSION = "1.3.0-1"
 ACCOUNT = "e2e"
 OTHER_ACCOUNT = "e2e-other"
 TS = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
@@ -62,6 +62,8 @@ EXPECTED_TOOLS = {
     "mail_vacation_get", "mail_vacation_set", "quota_get", "identity_list",
     "mail_get_thread", "contacts_search",
     "sieve_list", "sieve_get", "sieve_validate", "sieve_put",
+    "spam_sender_list", "spam_sender_add", "spam_sender_remove",
+    "spam_samples_list", "spam_samples_destroy",
 }
 VALID_SIEVE = "keep;"
 BROKEN_SIEVE = "this is not a sieve script"

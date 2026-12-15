@@ -13,7 +13,7 @@
 //!   after a successful set; this module only sends it when asked to.
 //!
 //! Stalwart 1.2 (`crates/jmap/src/sieve/set.rs`, `crates/email/src/sieve/rules/mod.rs`
-//! at v1.2.4) adds a server-managed script named `managed` (case-insensitive)
+//! at v1.2.4, unchanged in v1.3.0) adds a server-managed script named `managed` (case-insensitive)
 //! that carries the account's mail rules, vacation response and safe/blocked
 //! sender lists. `SieveScript/get` marks it only by name; `SieveScript/set`
 //! refuses to update it and to create or rename a script to that name

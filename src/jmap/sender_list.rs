@@ -1,7 +1,7 @@
 //! Per-account safe and blocked sender lists (`x:SafeSender`,
 //! `x:BlockedSender`, capability `urn:stalwart:jmap`, Stalwart 1.2+).
 //!
-//! Checked against Stalwart 1.2.4 (`crates/jmap/src/registry/mapping/sender_list.rs`,
+//! Checked against Stalwart 1.3.0, whose handlers match 1.2.4 here (`crates/jmap/src/registry/mapping/sender_list.rs`,
 //! `crates/email/src/sieve/rules/mod.rs`, `registry/src/schema/structs.rs`):
 //! - Both objects have one property, `address`: either `local@domain` or a
 //!   whole domain written as `@domain.tld`. No wildcards. The server trims and

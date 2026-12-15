@@ -82,13 +82,13 @@ Every tool takes an optional `account` argument; omit it for the default account
 
 - [Rust](https://rustup.rs/) 1.89+
 - A running [Stalwart Mail Server](https://stalw.art/) with JMAP enabled
-- Stalwart 1.1+ for `spam_train` and the masked email tools; Stalwart 1.2+ for the sender list and training sample tools and the `managed` script handling. This release is tested against 1.2.4.
+- Stalwart 1.1+ for `spam_train` and the masked email tools; Stalwart 1.2+ for the sender list and training sample tools and the `managed` script handling. This release is tested against 1.3.0.
 
 ## Versioning
 
 Releases are numbered `<stalwart version>-<mcp revision>`. The first three numbers are the Stalwart Mail Server release the build was tested against; the number after the hyphen counts MCP-only releases on that Stalwart version. For example, `1.0.3-2` follows `1.0.3-1` on the same Stalwart, and `1.0.4-1` follows when Stalwart's API changes in 1.0.4. (Cargo requires three-part semver, hence `1.0.3-1` rather than `1.0.3.1`.) Releases before `1.0.3-1` (0.1.x, 0.2.0) keep their old numbers.
 
-Git tags follow the same scheme with a `v` prefix, `v<stalwart version>-<n>`; this release is `v1.2.4-1`.
+Git tags follow the same scheme with a `v` prefix, `v<stalwart version>-<n>`; this release is `v1.3.0-1`.
 
 To pick a build for your server, take the newest tag whose first three numbers are at or below your Stalwart version.
 
@@ -101,6 +101,10 @@ To pick a build for your server, take the newest tag whose first three numbers a
 | `1.1.1-4`    | 1.1.1    |
 | `1.1.1-5`    | 1.1.1    |
 | `1.2.4-1`    | 1.2.4    |
+| `1.2.4-2`    | 1.2.4    |
+| `1.3.0-1`    | 1.3.0    |
+
+Test coverage for `1.3.0-1`: read-only calls run live with the `1.2.4-2` binary against Stalwart 1.3.0 (`mail_list_folders`, `mail_list_recent`, `mail_search`, `mail_get` with `spam_headers` (on a message received before the upgrade), `spam_samples_list`, `spam_sender_list`, `sieve_list` with `isManaged`, `identity_list`, `quota_get` (empty list) and `mail_vacation_get`). Write calls, the integration tests and `scripts/e2e.py` have not been run against 1.3.0; the object-specific upstream handlers are unchanged from 1.2.4, and the changes in the shared registry code do not affect the calls this package makes (from source comparison, not a live test).
 
 Test coverage for `1.2.4-1`, run live against Stalwart 1.2.4: `mail_get` spam headers, `spam_samples_list`, `spam_sender_add` and `spam_sender_list`, the `sieve_list` managed flag, and folder lookup by name and role. `spam_sender_remove`, `spam_samples_destroy` and sieve activation have not been run live.
 

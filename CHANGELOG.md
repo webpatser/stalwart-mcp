@@ -1,5 +1,15 @@
 # Changelog
 
+## [1.3.0-1] - 2026-12-15
+
+Targets Stalwart 1.3.0. Compatibility release: no tool, behaviour or dependency changes. The upstream code this package relies on was compared between Stalwart v1.2.4 and v1.3.0. The object-specific handlers for `x:SpamTrainingSample`, `x:SafeSender`, `x:BlockedSender` and `x:MaskedEmail`, sieve get and set, submission set and the spam header output are unchanged. The shared registry get/set code did change: creating an `x:MaskedEmail` now returns more properties, which this package ignores.
+
+Verified live with the 1.2.4-2 binary against a Stalwart 1.3.0 server, read-only calls only: `mail_list_folders` (all configured accounts), `mail_list_recent`, `mail_search` (folder `Junk`, with snippets), `mail_get` (`spam_headers` present, on a message received before the upgrade), `spam_samples_list`, `spam_sender_list` (safe and blocked), `sieve_list` (`isManaged`), `identity_list`, `quota_get` (empty list) and `mail_vacation_get`. Write calls, the integration tests and `scripts/e2e.py` were not run against 1.3.0.
+
+### Changed
+- Version comments and docs now name Stalwart 1.3.0 as the tested version.
+- `scripts/e2e.py` reports version `1.3.0-1`, and its expected tool list now includes the five spam tools (`spam_sender_list`, `spam_sender_add`, `spam_sender_remove`, `spam_samples_list`, `spam_samples_destroy`) that were missing from it.
+
 ## [1.2.4-2] - 2026-12-08
 
 ### Security
