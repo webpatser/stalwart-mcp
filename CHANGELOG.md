@@ -1,5 +1,26 @@
 # Changelog
 
+## [1.3.0-2] - 2026-12-15
+
+Security fixes and a dependency refresh on Stalwart 1.3.0. No tools were added or removed; `spam_samples_destroy`, `mail_move` and `mail_get` change behaviour as described below. The fixes are covered by unit tests and have not been run against a live server.
+
+### Security
+- `spam_samples_destroy` with `ids` no longer treats a sample without a reported owner as the account's own. Stalwart leaves out `accountId` for credentials without the `impersonate` permission, including tenant admins, who can still destroy other accounts' samples in their tenant. When the server accepts the `accountId` query filter (an admin credential), such an ID is destroyed only if the account's own query returns it; otherwise it is reported in `failed`. Plain users, for whom the server refuses the filter (`unsupportedFilter`) and enforces ownership itself, see no change. Any other query error destroys nothing.
+- `mail_move` with an unknown folder no longer lists the account's folder names, which a token with only `mail:modify` could not read otherwise. `mail_list_recent` and `mail_search` still list them. The error log no longer contains folder names.
+- `spam_headers_error` in `mail_get` passes on only a reason given by the mail server; any other failure reads "Upstream request failed", because the detail could contain the internal JMAP URL. The detail is still logged.
+- Resource reads (`mail://{account}/folders`, `mail://{account}/messages/{id}`) no longer return the raw error text, which contained the internal JMAP URL when the mail server was unreachable. They now use the same error mapping as the tools: "Upstream request failed" for such failures, with the detail only in the log. An unknown account or message is now reported as resource not found instead of an internal error.
+- The `mail_get` description no longer calls the topmost `spam_headers` the server's own: Stalwart adds them only in some cases and does not strip incoming ones, so all of them are described as untrusted. Header names are now capped at 128 bytes.
+
+### Fixed
+- The program of a password command is now looked up correctly on Windows, the first release with a Windows binary. Both `/` and `\` make a path, so `bin\pw.exe` is relative to the current directory instead of searched on `PATH`, and a name without an extension gets `.exe` (`pass` finds `pass.exe`, 1Password is found as `op.exe`). Only `.exe` files run: `.bat`, `.cmd` and other scripts are refused, because `cmd.exe` has no safe argument quoting, and so are drive-relative paths such as `C:pw.exe` and names of alternate data streams such as `pw.bat:x.exe`. Bare names are searched only in the absolute `PATH` entries, also for a `password_command` written by hand. macOS and Linux behave as before.
+- `spam_samples_destroy` with `all: true` no longer counts a sample that vanished between query and destroy as failed, which could skip one of the account's samples while `complete` was true. `complete` is now true only when nothing failed.
+
+### Dependencies
+- Semver-compatible lockfile refresh. `serde`, `serde_core` and `serde_derive` 1.0.229 (a yanked release) are replaced by 1.0.230.
+- Notable updates: `rmcp` 3.12.1 to 3.14.0, `rustls` 0.23.48 to 0.23.49, `aws-lc-rs` 1.19.0 to 1.20.0 (`aws-lc-sys` 0.47.0 to 0.48.0), `tokio` 1.54.1 to 1.54.2, `hyper-util` 0.1.21 to 0.1.22, `indexmap` 2.14.2 to 2.15.0, `chrono` 0.4.45 to 0.4.46.
+- Since `rmcp` 3.13, a `tools/call` with an explicit `"arguments": null` is refused with `-32602` (invalid params). Omitting `arguments` still works.
+- No longer in the lockfile: `combine`, `core-foundation` 0.9, `fs_extra`, `walkdir`, `same-file` and `winapi-util`.
+
 ## [1.3.0-1] - 2026-12-15
 
 Targets Stalwart 1.3.0. Compatibility release: no tool, behaviour or dependency changes. The upstream code this package relies on was compared between Stalwart v1.2.4 and v1.3.0. The object-specific handlers for `x:SpamTrainingSample`, `x:SafeSender`, `x:BlockedSender` and `x:MaskedEmail`, sieve get and set, submission set and the spam header output are unchanged. The shared registry get/set code did change: creating an `x:MaskedEmail` now returns more properties, which this package ignores.

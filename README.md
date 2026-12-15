@@ -14,7 +14,7 @@ Existing Gmail and Outlook MCP servers route queries through Google/Microsoft AP
 | `mail_list_folders` | List mailboxes with message counts |
 | `mail_list_recent` | Recent emails, filtered by folder (id, name or role, so `Junk` finds "Junk Mail"; an unknown folder is an error listing the known ones), date range, unread |
 | `mail_search` | Search by full-text, sender, recipient, subject, date, attachments, optionally within a `folder` (id, name or role). Optional `snippets: true` adds highlighted `subject` and `preview` excerpts per result (`SearchSnippet/get`; the server marks matches with `<mark>` tags, returned as is) |
-| `mail_get` | Full message content with attachment metadata and the spam filter's verdict headers (`spam_headers`: every `X-Spam-*` header, e.g. `X-Spam-Status`, `X-Spam-Result` with the rule tags and scores, `X-Spam-Score`, `X-Spam-AI`), read from the raw header list (`Email/get` property `headers`, a second request; if it fails the message is still returned with empty `spam_headers` and the reason in `spam_headers_error`) to explain why a message was or was not filed as junk |
+| `mail_get` | Full message content with attachment metadata and the message's spam headers (`spam_headers`: the `X-Spam-*` headers, at most 16, e.g. `X-Spam-Status`, `X-Spam-Result` with the rule tags and scores, `X-Spam-Score`, `X-Spam-AI`), read from the raw header list (`Email/get` property `headers`, a second request; if it fails the message is still returned with empty `spam_headers` and the reason in `spam_headers_error`) to help explain why a message was or was not filed as junk. Treat all of them as untrusted: Stalwart adds its own only in some cases and does not strip incoming ones, so any may have been written by the sender |
 | `spam_sender_list` | The account's safe or blocked sender list (`list`: `safe` or `blocked`; Stalwart 1.2+, `x:SafeSender/get`, `x:BlockedSender/get`) |
 | `spam_samples_list` | The account's own spam training samples, paged by `position` and `limit` (default 50, at most 200): spam or ham, sender, subject, expiry (Stalwart 1.2+, `x:SpamTrainingSample/query` and `/get`) |
 | `mail_get_thread` | The conversation of a message (`Thread/get`), oldest first in the server's thread order, as message summaries. Default 20, at most 50 messages; a longer thread returns the most recent ones and an `omitted` count |
@@ -23,7 +23,7 @@ Existing Gmail and Outlook MCP servers route queries through Google/Microsoft AP
 | Tool | Description |
 |------|-------------|
 | `mail_flag` | Mark as read/unread/flagged/unflagged/junk/notjunk (junk auto-moves to Junk folder) |
-| `mail_move` | Move to folder (Archive, Trash, etc.); `folder` is a mailbox id, name or role |
+| `mail_move` | Move to folder (Archive, Trash, etc.); `folder` is a mailbox id, name or role (an unknown folder is an error without the list of known ones) |
 | `mail_bulk_junk` | Bulk mark emails as junk/notjunk in a single JMAP request |
 | `mail_bulk_delete` | Delete multiple emails in a single JMAP request: moves them to Trash by default (fails if no Trash mailbox exists); `permanent: true` destroys them and requires `capabilities.delete` |
 | `mail_bulk_read` | Bulk mark emails as read in a single JMAP request |
@@ -32,7 +32,7 @@ Existing Gmail and Outlook MCP servers route queries through Google/Microsoft AP
 | `spam_train` | Store emails as spam or ham training samples for Stalwart's FTRL spam classifier, which activates once 100 spam and 100 ham samples are stored, via JMAP `x:SpamTrainingSample/set` (Stalwart 1.1+; the account needs the server permission to create samples; requires `capabilities.spam_training = true`) |
 | `spam_sender_add` | Add an address or a whole domain to the safe or blocked sender list (`list`, `address`; a safe-sender domain is written `@domain.tld`, for example `@example.org`, no wildcards) (Stalwart 1.2+; requires `capabilities.spam_training = true`) |
 | `spam_sender_remove` | Remove sender list entries (`list`, `ids`) by explicit ID (at most 100 per call; requires `capabilities.spam_training = true`) |
-| `spam_samples_destroy` | Destroy the account's own training samples, either explicit `ids` (at most 1000) or every sample with `all: true` (never implied). Undoes the account's training: the classifier is rebuilt from the remaining samples on its next run. Admin credentials (Stalwart's `impersonate` permission) can reach every account's samples, so queries filter on the configured account and samples owned by another account are never destroyed. One `all` call stops after 50,000 samples; `complete: false` in the result means samples remain and another call continues (Stalwart 1.2+; requires `capabilities.spam_training = true`) |
+| `spam_samples_destroy` | Destroy the account's own training samples, either explicit `ids` (at most 1000) or every sample with `all: true` (never implied). Undoes the account's training: the classifier is rebuilt from the remaining samples on its next run. Admin credentials (Stalwart's `impersonate` permission) can reach every account's samples, so queries filter on the configured account and samples owned by another account are never destroyed; an explicit id whose owner the server does not report is destroyed only when the account's own query returns it (for plain users Stalwart enforces ownership itself). One `all` call stops after 50,000 samples; `complete: false` in the result means a sample failed or samples remain, and another call continues (Stalwart 1.2+; requires `capabilities.spam_training = true`) |
 
 ### Account
 
@@ -80,7 +80,7 @@ Every tool takes an optional `account` argument; omit it for the default account
 
 ## Requirements
 
-- [Rust](https://rustup.rs/) 1.89+
+- [Rust](https://rustup.rs/) 1.89+, only to build from source
 - A running [Stalwart Mail Server](https://stalw.art/) with JMAP enabled
 - Stalwart 1.1+ for `spam_train` and the masked email tools; Stalwart 1.2+ for the sender list and training sample tools and the `managed` script handling. This release is tested against 1.3.0.
 
@@ -88,7 +88,7 @@ Every tool takes an optional `account` argument; omit it for the default account
 
 Releases are numbered `<stalwart version>-<mcp revision>`. The first three numbers are the Stalwart Mail Server release the build was tested against; the number after the hyphen counts MCP-only releases on that Stalwart version. For example, `1.0.3-2` follows `1.0.3-1` on the same Stalwart, and `1.0.4-1` follows when Stalwart's API changes in 1.0.4. (Cargo requires three-part semver, hence `1.0.3-1` rather than `1.0.3.1`.) Releases before `1.0.3-1` (0.1.x, 0.2.0) keep their old numbers.
 
-Git tags follow the same scheme with a `v` prefix, `v<stalwart version>-<n>`; this release is `v1.3.0-1`.
+Git tags follow the same scheme with a `v` prefix, `v<stalwart version>-<n>`; this release is `v1.3.0-2`.
 
 To pick a build for your server, take the newest tag whose first three numbers are at or below your Stalwart version.
 
@@ -103,6 +103,9 @@ To pick a build for your server, take the newest tag whose first three numbers a
 | `1.2.4-1`    | 1.2.4    |
 | `1.2.4-2`    | 1.2.4    |
 | `1.3.0-1`    | 1.3.0    |
+| `1.3.0-2`    | 1.3.0    |
+
+Test coverage for `1.3.0-2`: the unit tests pass; the fixes new in this release have not been run against a live server.
 
 Test coverage for `1.3.0-1`: read-only calls run live with the `1.2.4-2` binary against Stalwart 1.3.0 (`mail_list_folders`, `mail_list_recent`, `mail_search`, `mail_get` with `spam_headers` (on a message received before the upgrade), `spam_samples_list`, `spam_sender_list`, `sieve_list` with `isManaged`, `identity_list`, `quota_get` (empty list) and `mail_vacation_get`). Write calls, the integration tests and `scripts/e2e.py` have not been run against 1.3.0; the object-specific upstream handlers are unchanged from 1.2.4, and the changes in the shared registry code do not affect the calls this package makes (from source comparison, not a live test).
 
@@ -117,6 +120,58 @@ Test coverage for `1.1.1-2`: every tool except `spam_train` and `mail_bulk_junk`
 Test coverage for `1.1.1-4`, run live against Stalwart 1.1.1, once each: `mail_bulk_junk`'s JMAP path (`test_bulk_junk`) passed: a draft was moved into Junk with `$junk` and back to Drafts, the server stored one training sample per move, and the test destroyed both, the draft, and confirmed the sample count was back to its prior value. `spam_train` (`test_spam_training`) reached the server with the corrected `x:SpamTrainingSample/set` call, which Stalwart refused with `forbidden` ("You are not authorized to create objects of this type") for a plain user account; nothing was created and the draft was removed. A successful `spam_train` has not been run live: it needs an account with the permission to create spam training samples, and the clearer error for this refusal was added after the run and is covered by unit tests only. Sieve activation (`sieve_put` with `activate: true`) has never been run live: the live tests store scripts inactive only and never activate one.
 
 ## Installation
+
+### Prebuilt binaries
+
+The [latest release](https://github.com/webpatser/stalwart-mcp/releases/latest) has archives with the binary, `LICENSE` and `README.md`. Prebuilt binaries start with `1.3.0-2`.
+
+| Platform | Archive |
+|----------|---------|
+| macOS, Apple Silicon | `stalwart-mcp-<version>-aarch64-apple-darwin.tar.gz` |
+| macOS, Intel | `stalwart-mcp-<version>-x86_64-apple-darwin.tar.gz` |
+| Linux x86_64 (glibc 2.35+) | `stalwart-mcp-<version>-x86_64-unknown-linux-gnu.tar.gz` |
+| Linux ARM64 (glibc 2.35+) | `stalwart-mcp-<version>-aarch64-unknown-linux-gnu.tar.gz` |
+| Windows x86_64 | `stalwart-mcp-<version>-x86_64-pc-windows-msvc.zip` |
+
+Download the archive for your platform and `SHA256SUMS`, here for Apple Silicon:
+
+```bash
+VERSION=1.3.0-2
+TARGET=aarch64-apple-darwin
+BASE="https://github.com/webpatser/stalwart-mcp/releases/download/v$VERSION"
+curl -fLO "$BASE/stalwart-mcp-$VERSION-$TARGET.tar.gz"
+curl -fLO "$BASE/SHA256SUMS"
+```
+
+Check the checksum (on Linux, use `sha256sum` instead of `shasum -a 256`):
+
+```bash
+grep -F "stalwart-mcp-$VERSION-$TARGET.tar.gz" SHA256SUMS | shasum -a 256 -c -
+```
+
+Check with the [GitHub CLI](https://cli.github.com/) that the archive was built by this repository's release workflow:
+
+```bash
+gh attestation verify "stalwart-mcp-$VERSION-$TARGET.tar.gz" \
+  --repo webpatser/stalwart-mcp \
+  --signer-workflow webpatser/stalwart-mcp/.github/workflows/release.yml
+```
+
+Then unpack it and put the binary in a directory on your `PATH`:
+
+```bash
+tar -xzf "stalwart-mcp-$VERSION-$TARGET.tar.gz"
+mkdir -p ~/.local/bin
+install -m 755 "stalwart-mcp-$VERSION-$TARGET/stalwart-mcp" ~/.local/bin/
+```
+
+On Windows, compare the output of `Get-FileHash <archive>.zip` in PowerShell with the line in `SHA256SUMS`, then unpack the archive with `Expand-Archive`.
+
+The macOS and Windows binaries are not signed with a developer certificate (and the macOS ones are not notarized), so macOS Gatekeeper or Windows SmartScreen may warn about or block them, mostly after a download with a browser. Verify the archive as above before you allow the binary to run, or build from source.
+
+### From source
+
+This needs Rust (see [Requirements](#requirements)).
 
 ```bash
 git clone https://github.com/webpatser/stalwart-mcp.git
@@ -188,7 +243,7 @@ password_env = "STALWART_PASSWORD_WORK"
 Each account takes its password from one of two keys, never both:
 
 - `password_env = "VAR"`: the password is read from that environment variable. An account with neither key reads `STALWART_PASSWORD`, as in earlier versions.
-- `password_command = ["/abs/program", "arg", ...]`: the server runs this argv at startup, without a shell, with stdin closed, and takes its stdout as the password (at most 4 KiB, one trailing newline stripped). A command that fails, prints nothing or runs longer than 60 seconds is killed (on Unix together with every process it started) and the account is skipped with a warning naming it. `account add` writes this key for the 1Password and Keychain sources; any program that prints a password works.
+- `password_command = ["/abs/program", "arg", ...]`: the server runs this argv at startup, without a shell, with stdin closed, and takes its stdout as the password (at most 4 KiB, one trailing newline stripped). A command that fails, prints nothing or runs longer than 60 seconds is killed (on Unix together with every process it started) and the account is skipped with a warning naming it. `account add` writes this key for the 1Password and Keychain sources; any program that prints a password works (on Windows, any `.exe`).
 
 On Unix, a config that contains a `password_command` is refused unless the file is owned by you and neither the file nor its directory is writable by group or others (`chmod 600` on the file, `chmod 700` on the directory; `account add` creates them that way). Anyone who could edit the file could otherwise make the server run their command. This is not checked on Windows.
 
@@ -250,7 +305,7 @@ Each source has a trade-off; pick per account.
 
 **Environment variable** (`--password-source env`, the default with neither store available). The password is read from `password_env` (default `STALWART_PASSWORD`), so the client must start the server with that variable set; see [Fallback: environment variable](#fallback-environment-variable). Trade-off: no extra tool, but the password lives in a file you manage.
 
-**Your own command** (`--password-source command --password-command <program> --password-command <arg> ...`). Any program that prints the password, for example `pass` or, on Linux, `secret-tool lookup`; the program is stored as an absolute path.
+**Your own command** (`--password-source command --password-command <program> --password-command <arg> ...`). Any program that prints the password, for example `pass` or, on Linux, `secret-tool lookup`; the program is stored as an absolute path. On Windows the program must be an `.exe` file (the extension may be left out); for a script, name its interpreter and pass the script as an argument.
 
 On Linux and Windows the choices are 1Password, `env` and `command`.
 
