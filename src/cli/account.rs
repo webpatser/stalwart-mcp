@@ -1021,6 +1021,7 @@ fn account_config(entry: &AccountEntry) -> AccountConfig {
         name: entry.name.clone(),
         url: entry.url.clone(),
         username: entry.username.clone(),
+        from: None,
         password_env,
         password_command,
     }

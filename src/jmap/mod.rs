@@ -28,6 +28,8 @@ pub struct JmapClient {
     api_http: reqwest::Client,
     account_id: String,
     username: String,
+    /// Sending identity configured on the account, if any.
+    from: Option<String>,
 }
 
 /// A copy of jmap-client's default headers with the Authorization value marked
@@ -95,6 +97,7 @@ impl JmapClient {
             api_http,
             account_id,
             username,
+            from: config.from.clone(),
         })
     }
 
@@ -104,6 +107,12 @@ impl JmapClient {
 
     pub fn username(&self) -> &str {
         &self.username
+    }
+
+    /// The configured sending identity email, or the session username when
+    /// the account sets no `from`.
+    pub fn preferred_sender(&self) -> &str {
+        self.from.as_deref().unwrap_or(&self.username)
     }
 
     /// Build a Stalwart spam-filter client that shares this account's JMAP
