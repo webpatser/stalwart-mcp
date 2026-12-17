@@ -37,6 +37,10 @@ pub enum AppError {
     /// (a local safety check). The reason is passed on to the MCP client.
     #[error("Refused: {0}")]
     Refused(String),
+
+    /// Invalid local tool input caught before any upstream request.
+    #[error("Invalid parameters: {0}")]
+    InvalidParams(String),
 }
 
 impl From<AppError> for ErrorData {
@@ -61,6 +65,7 @@ impl From<AppError> for ErrorData {
                 ErrorData::invalid_request(format!("Rejected by the server: {msg}"), None)
             }
             AppError::Refused(msg) => ErrorData::invalid_request(format!("Refused: {msg}"), None),
+            AppError::InvalidParams(msg) => ErrorData::invalid_params(msg, None),
         }
     }
 }
@@ -103,5 +108,12 @@ mod tests {
     fn request_failures_stay_opaque() {
         let data = ErrorData::from(AppError::JmapRequest("secret detail".into()));
         assert!(!data.message.contains("secret detail"));
+    }
+
+    #[test]
+    fn invalid_params_reach_the_client_as_invalid_params() {
+        let data = ErrorData::from(AppError::InvalidParams("bad html".into()));
+        assert_eq!(data.code, rmcp::model::ErrorCode::INVALID_PARAMS);
+        assert_eq!(data.message, "bad html");
     }
 }

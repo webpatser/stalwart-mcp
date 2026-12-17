@@ -173,8 +173,296 @@ pub struct ComposeEmail<'a> {
     pub cc: &'a [String],
     pub subject: &'a str,
     pub body: &'a str,
+    /// Optional HTML body, sent as multipart/alternative with `body` as the
+    /// plain text fallback. `None` keeps the plain-text-only payload.
+    pub html_body: Option<&'a str>,
     pub in_reply_to: Option<&'a str>,
     pub references: Option<&'a str>,
+}
+
+/// Maximum size of an optional HTML body, in bytes.
+const MAX_HTML_BODY_BYTES: usize = 256 * 1024;
+
+/// HTML elements that never have content or a closing tag.
+const HTML_VOID_ELEMENTS: &[&str] = &[
+    "area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "param", "source",
+    "track", "wbr",
+];
+
+/// Elements whose content is text until their own closing tag.
+const HTML_RAW_TEXT_ELEMENTS: &[&str] = &["script", "style", "textarea", "title"];
+
+/// Validate an optional HTML body before any JMAP request. The plain text body
+/// must remain a non-empty fallback, and the HTML must be a well-formed
+/// fragment with at least one element and no disallowed control characters.
+pub(crate) fn validate_html_body(plain: &str, html: &str) -> Result<(), String> {
+    if plain.trim().is_empty() {
+        return Err("HTML body requires a non-empty plain text fallback body".into());
+    }
+    if html.trim().is_empty() {
+        return Err("HTML body must not be empty or whitespace only".into());
+    }
+    if html.len() > MAX_HTML_BODY_BYTES {
+        return Err(format!(
+            "HTML body is too large ({} bytes); maximum is {MAX_HTML_BODY_BYTES} bytes",
+            html.len()
+        ));
+    }
+    if html
+        .chars()
+        .any(|c| c.is_control() && !matches!(c, '\t' | '\n' | '\r'))
+    {
+        return Err("HTML body contains disallowed control characters".into());
+    }
+    validate_html_fragment(html)
+}
+
+/// Structural validation of a well-formed HTML fragment: balanced tags, void
+/// and self-closing elements, matching closing tags, closed comments and
+/// quoted attributes, and valid tag/attribute syntax.
+fn validate_html_fragment(html: &str) -> Result<(), String> {
+    let bytes = html.as_bytes();
+    let mut stack: Vec<String> = Vec::new();
+    let mut has_element = false;
+    let mut i = 0;
+
+    while i < bytes.len() {
+        if bytes[i] != b'<' {
+            i += 1;
+            continue;
+        }
+
+        if html[i..].starts_with("<!--") {
+            let Some(end) = html[i + 4..].find("-->") else {
+                return Err("Unclosed HTML comment".into());
+            };
+            i += 4 + end + 3;
+            continue;
+        }
+
+        if bytes.len().saturating_sub(i) >= 9 && bytes[i..i + 9].eq_ignore_ascii_case(b"<!doctype")
+        {
+            let after = i + 9;
+            if after < bytes.len() && !matches!(bytes[after], b' ' | b'\t' | b'\r' | b'\n' | b'>') {
+                return Err("Malformed HTML doctype".into());
+            }
+            let Some(end) = bytes[after..].iter().position(|&b| b == b'>') else {
+                return Err("Unclosed HTML doctype".into());
+            };
+            i = after + end + 1;
+            continue;
+        }
+
+        if bytes[i..].starts_with(b"<!") {
+            return Err("Unsupported HTML declaration".into());
+        }
+
+        if bytes[i..].starts_with(b"</") {
+            let (name, pos) = html_tag_name(bytes, i + 2, "closing tag")?;
+            let pos = skip_html_ws(bytes, pos);
+            if pos >= bytes.len() || bytes[pos] != b'>' {
+                return Err(format!("Malformed closing tag </{name}>"));
+            }
+            let lower = name.to_ascii_lowercase();
+            match stack.pop() {
+                Some(open) if open == lower => {}
+                Some(open) => {
+                    return Err(format!(
+                        "Mismatched closing tag </{name}>; expected </{open}>"
+                    ));
+                }
+                None => return Err(format!("Unexpected closing tag </{name}>")),
+            }
+            i = pos + 1;
+            continue;
+        }
+
+        let (name, pos) = html_tag_name(bytes, i + 1, "start tag")?;
+        let lower = name.to_ascii_lowercase();
+        let (self_closing, end) = html_tag_attributes(bytes, pos, &name)?;
+        has_element = true;
+        i = end;
+
+        if self_closing || HTML_VOID_ELEMENTS.contains(&lower.as_str()) {
+            continue;
+        }
+        if HTML_RAW_TEXT_ELEMENTS.contains(&lower.as_str()) {
+            let Some(close_end) = html_raw_text_end(bytes, i, &lower) else {
+                return Err(format!("Unclosed <{name}> element"));
+            };
+            i = close_end;
+            continue;
+        }
+        stack.push(lower);
+    }
+
+    if let Some(open) = stack.last() {
+        return Err(format!("Unclosed <{open}> element"));
+    }
+    if !has_element {
+        return Err("HTML body must contain at least one element".into());
+    }
+    Ok(())
+}
+
+fn skip_html_ws(bytes: &[u8], mut pos: usize) -> usize {
+    while pos < bytes.len() && matches!(bytes[pos], b' ' | b'\t' | b'\r' | b'\n') {
+        pos += 1;
+    }
+    pos
+}
+
+fn html_tag_name(bytes: &[u8], start: usize, kind: &str) -> Result<(String, usize), String> {
+    if start >= bytes.len() || !bytes[start].is_ascii_alphabetic() {
+        return Err(format!("Malformed HTML {kind}"));
+    }
+    let mut pos = start + 1;
+    while pos < bytes.len()
+        && (bytes[pos].is_ascii_alphanumeric() || matches!(bytes[pos], b'-' | b':' | b'_' | b'.'))
+    {
+        pos += 1;
+    }
+    let name =
+        std::str::from_utf8(&bytes[start..pos]).map_err(|_| format!("Malformed HTML {kind}"))?;
+    Ok((name.to_string(), pos))
+}
+
+fn is_html_attr_start(byte: u8) -> bool {
+    byte.is_ascii_alphabetic() || matches!(byte, b'_' | b':')
+}
+
+fn is_html_attr_char(byte: u8) -> bool {
+    byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b':')
+}
+
+/// Parse attributes after a start tag name. Returns `(self_closing, end)`.
+fn html_tag_attributes(bytes: &[u8], mut pos: usize, tag: &str) -> Result<(bool, usize), String> {
+    loop {
+        let ws_start = pos;
+        pos = skip_html_ws(bytes, pos);
+        let had_ws = pos > ws_start;
+        if pos >= bytes.len() {
+            return Err(format!("Unclosed <{tag}> tag"));
+        }
+        match bytes[pos] {
+            b'>' => return Ok((false, pos + 1)),
+            b'/' => {
+                if bytes.get(pos + 1) == Some(&b'>') {
+                    return Ok((true, pos + 2));
+                }
+                return Err(format!("Malformed self-closing <{tag}> tag"));
+            }
+            _ => {}
+        }
+        if !had_ws {
+            return Err(format!("Malformed attributes in <{tag}> tag"));
+        }
+        if !is_html_attr_start(bytes[pos]) {
+            return Err(format!("Malformed attribute in <{tag}> tag"));
+        }
+        pos += 1;
+        while pos < bytes.len() && is_html_attr_char(bytes[pos]) {
+            pos += 1;
+        }
+        let after_name = pos;
+        let after_ws = skip_html_ws(bytes, pos);
+        if after_ws < bytes.len() && bytes[after_ws] == b'=' {
+            pos = skip_html_ws(bytes, after_ws + 1);
+            if pos >= bytes.len() {
+                return Err(format!("Unclosed attribute value in <{tag}> tag"));
+            }
+            match bytes[pos] {
+                b'"' | b'\'' => {
+                    let quote = bytes[pos];
+                    pos += 1;
+                    while pos < bytes.len() && bytes[pos] != quote {
+                        pos += 1;
+                    }
+                    if pos >= bytes.len() {
+                        return Err(format!("Unclosed quoted attribute in <{tag}> tag"));
+                    }
+                    pos += 1;
+                    if pos < bytes.len()
+                        && !matches!(bytes[pos], b' ' | b'\t' | b'\r' | b'\n' | b'>' | b'/')
+                    {
+                        return Err(format!("Malformed attribute in <{tag}> tag"));
+                    }
+                    if pos < bytes.len() && bytes[pos] == b'/' && bytes.get(pos + 1) != Some(&b'>')
+                    {
+                        return Err(format!("Malformed self-closing <{tag}> tag"));
+                    }
+                }
+                b'>' => return Err(format!("Missing attribute value in <{tag}> tag")),
+                _ => {
+                    let value_start = pos;
+                    while pos < bytes.len()
+                        && !matches!(bytes[pos], b' ' | b'\t' | b'\r' | b'\n' | b'>')
+                    {
+                        if matches!(bytes[pos], b'"' | b'\'' | b'<' | b'=' | b'`') {
+                            return Err(format!("Malformed attribute value in <{tag}> tag"));
+                        }
+                        pos += 1;
+                    }
+                    if pos == value_start {
+                        return Err(format!("Missing attribute value in <{tag}> tag"));
+                    }
+                }
+            }
+        } else if after_name < bytes.len()
+            && !matches!(
+                bytes[after_name],
+                b' ' | b'\t' | b'\r' | b'\n' | b'>' | b'/'
+            )
+        {
+            return Err(format!("Malformed attribute in <{tag}> tag"));
+        }
+    }
+}
+
+/// Position just after the matching raw-text closing tag, if present.
+fn html_raw_text_end(bytes: &[u8], mut pos: usize, name_lower: &str) -> Option<usize> {
+    let name = name_lower.as_bytes();
+    let close_len = 2 + name.len();
+    while pos + close_len <= bytes.len() {
+        if bytes[pos] == b'<' && bytes[pos + 1] == b'/' {
+            let candidate = &bytes[pos + 2..pos + close_len];
+            if candidate.eq_ignore_ascii_case(name) {
+                let mut after = pos + close_len;
+                if after < bytes.len()
+                    && matches!(bytes[after], b' ' | b'\t' | b'\r' | b'\n' | b'>')
+                {
+                    after = skip_html_ws(bytes, after);
+                    if after < bytes.len() && bytes[after] == b'>' {
+                        return Some(after + 1);
+                    }
+                }
+            }
+        }
+        pos += 1;
+    }
+    None
+}
+
+/// Attach the plain text body, and when present the HTML alternative, to an
+/// `Email/set` create. Without HTML the payload is unchanged from plain text.
+fn set_email_bodies(email: &mut email::Email<jmap_client::Set>, compose: &ComposeEmail<'_>) {
+    email.body_value("1".to_string(), compose.body);
+    if let Some(html) = compose.html_body {
+        email
+            .body_value("2".to_string(), html)
+            .text_body(
+                email::EmailBodyPart::new()
+                    .part_id("1")
+                    .content_type("text/plain"),
+            )
+            .html_body(
+                email::EmailBodyPart::new()
+                    .part_id("2")
+                    .content_type("text/html"),
+            );
+    } else {
+        email.text_body(email::EmailBodyPart::new().part_id("1"));
+    }
 }
 
 impl JmapClient {
@@ -534,6 +822,10 @@ impl JmapClient {
     /// the address of the identity `send_email` would use, because
     /// `compose.from` may be a plain login name.
     pub async fn create_draft(&self, compose: &ComposeEmail<'_>) -> Result<String, AppError> {
+        if let Some(html) = compose.html_body {
+            validate_html_body(compose.body, html).map_err(AppError::InvalidParams)?;
+        }
+
         // Find the Drafts mailbox
         let drafts_id = self
             .resolve_special_mailbox("Drafts")
@@ -549,9 +841,8 @@ impl JmapClient {
             .keywords(["$draft", "$seen"])
             .from([sender.address])
             .to(compose.to.iter().map(|a| a.as_str()))
-            .subject(compose.subject)
-            .body_value("1".to_string(), compose.body)
-            .text_body(email::EmailBodyPart::new().part_id("1"));
+            .subject(compose.subject);
+        set_email_bodies(email, compose);
 
         if !compose.cc.is_empty() {
             email.cc(compose.cc.iter().map(|a| a.as_str()));
@@ -578,6 +869,10 @@ impl JmapClient {
     /// that identity's address becomes the From header. If the submission is
     /// rejected, the stored copy is destroyed again.
     pub async fn send_email(&self, compose: &ComposeEmail<'_>) -> Result<String, AppError> {
+        if let Some(html) = compose.html_body {
+            validate_html_body(compose.body, html).map_err(AppError::InvalidParams)?;
+        }
+
         // Find the Sent mailbox
         let sent_id = self
             .resolve_special_mailbox("Sent")
@@ -597,9 +892,8 @@ impl JmapClient {
             .keywords(["$seen"])
             .from([sender.address])
             .to(compose.to.iter().map(|a| a.as_str()))
-            .subject(compose.subject)
-            .body_value("1".to_string(), compose.body)
-            .text_body(email::EmailBodyPart::new().part_id("1"));
+            .subject(compose.subject);
+        set_email_bodies(email, compose);
 
         if !compose.cc.is_empty() {
             email.cc(compose.cc.iter().map(|a| a.as_str()));
@@ -1663,5 +1957,578 @@ mod special_mailbox_tests {
         )
         .expect("valid Email/set response");
         assert!(updated_count(&response).is_err());
+    }
+}
+
+#[cfg(test)]
+mod optional_html_validation_tests {
+    use super::*;
+
+    #[test]
+    fn html_validation_accepts_well_formed_fragments() {
+        for html in [
+            "<p>Body</p>",
+            "<div><p>One</p><p>Two<br>Three</p></div>",
+            "<p><img src=\"https://example.invalid/image.png\" alt=\"x\"><hr /></p>",
+            "<div data-kind='a' hidden><span class=note>Text</span></div>",
+            "<!-- note --><p title=\"a > b\">Body</p>",
+            "<p>Text &amp; more</p>",
+            "<section><custom-tag/></section>",
+            "<style>.a > .b { color: red; }</style><p>Body</p>",
+            "<script>if (a < b) { x = \"</not-script>\"; }</script><p>Body</p>",
+            "<!DOCTYPE html><html><body><p>Body</p></body></html>",
+            "<p\n class=\"x\"\n>Body</p >",
+            "<p></p>",
+            "<p>a\tb\nc\rd</p>",
+        ] {
+            validate_html_body("Plain fallback", html)
+                .unwrap_or_else(|e| panic!("valid fragment rejected {html:?}: {e}"));
+        }
+    }
+
+    #[test]
+    fn html_validation_rejects_structural_problems() {
+        for html in [
+            "",
+            "   \n\t",
+            "plain text only",
+            "<!-- comment only -->",
+            "<!DOCTYPE html>",
+            "<p>",
+            "</p>",
+            "<p></div>",
+            "<p><b>text</p></b>",
+            "<div><span></span>",
+            "<!-- unclosed",
+            "<p title=\"unclosed>text</p>",
+            "<p title='unclosed>text</p>",
+            "<p title=>text</p>",
+            "<p title=unquoted\"quote>text</p>",
+            "<p title=\"x\"class=\"y\">text</p>",
+            "<p / >text</p>",
+            "<p <span>text</p>",
+            "text < 3 <p>ok</p>",
+            "<>",
+            "< p>text</p>",
+            "<p>text</p attr>",
+            "<p>text</p",
+            "<br></br>",
+            "<p attr==\"x\">text</p>",
+            "<p a=`b`>text</p>",
+            "<p a='b'c='d'>text</p>",
+            "<?xml version=\"1.0\"?><p>x</p>",
+            "<![CDATA[x]]><p>x</p>",
+            "<style>.a { color: red; }</style",
+        ] {
+            assert!(
+                validate_html_body("Plain fallback", html).is_err(),
+                "malformed fragment accepted: {html:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn html_validation_requires_plain_text_fallback() {
+        let html = "<p>Body</p>";
+        assert!(validate_html_body("", html).is_err());
+        assert!(validate_html_body("   \n\t", html).is_err());
+        assert!(validate_html_body("Plain fallback", html).is_ok());
+        // Without HTML the plain body is not constrained here.
+        assert!(validate_html_body("", "<p>Body</p>").is_err());
+    }
+
+    #[test]
+    fn html_validation_enforces_size_and_controls() {
+        let at_limit = format!("<p>{}</p>", "a".repeat(MAX_HTML_BODY_BYTES - 7));
+        assert_eq!(at_limit.len(), MAX_HTML_BODY_BYTES);
+        assert!(validate_html_body("Plain fallback", &at_limit).is_ok());
+
+        let over_limit = format!("<p>{}</p>", "a".repeat(MAX_HTML_BODY_BYTES - 6));
+        assert!(over_limit.len() > MAX_HTML_BODY_BYTES);
+        let err = validate_html_body("Plain fallback", &over_limit).expect_err("oversized");
+        assert!(err.contains("too large"), "{err}");
+
+        for control in ['\0', '\u{1}', '\u{1b}', '\u{7f}'] {
+            let html = format!("<p>a{control}b</p>");
+            let err = validate_html_body("Plain fallback", &html).expect_err("control");
+            assert!(err.contains("control characters"), "{err}");
+        }
+    }
+}
+
+#[cfg(test)]
+mod optional_html_fixture_tests {
+    use super::*;
+    use crate::config::AccountConfig;
+    use crate::jmap::JmapClient;
+    use crate::secret::Secret;
+    use serde_json::{Value, json};
+    use std::io::{BufRead, BufReader, Read, Write};
+    use std::net::{SocketAddr, TcpListener, TcpStream};
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::{Arc, Mutex};
+    use std::thread::{self, JoinHandle};
+    use std::time::Duration;
+
+    const ACCOUNT_ID: &str = "fixture-account";
+    const STATE: &str = "fixture-state";
+
+    /// A loopback-only JMAP stub: serves a session and canned Identity/get,
+    /// Mailbox/get, Email/set and EmailSubmission/set responses, and records
+    /// every method call it receives. No network beyond 127.0.0.1 is used.
+    struct Fixture {
+        url: String,
+        calls: Arc<Mutex<Vec<(String, Value)>>>,
+        stop: Arc<AtomicBool>,
+        handle: Option<JoinHandle<()>>,
+    }
+
+    impl Fixture {
+        fn start() -> Self {
+            let listener = TcpListener::bind("127.0.0.1:0").expect("bind fixture");
+            listener.set_nonblocking(true).expect("nonblocking fixture");
+            let addr = listener.local_addr().expect("fixture addr");
+            let calls = Arc::new(Mutex::new(Vec::new()));
+            let stop = Arc::new(AtomicBool::new(false));
+
+            let thread_calls = Arc::clone(&calls);
+            let thread_stop = Arc::clone(&stop);
+            let handle = thread::spawn(move || {
+                while !thread_stop.load(Ordering::Relaxed) {
+                    match listener.accept() {
+                        Ok((stream, _)) => {
+                            if let Err(error) = serve_fixture(stream, addr, &thread_calls) {
+                                eprintln!("JMAP fixture request failed: {error}");
+                            }
+                        }
+                        Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                            thread::sleep(Duration::from_millis(2));
+                        }
+                        Err(_) => break,
+                    }
+                }
+            });
+
+            Self {
+                url: format!("http://{addr}"),
+                calls,
+                stop,
+                handle: Some(handle),
+            }
+        }
+
+        fn calls(&self, method: &str) -> Vec<Value> {
+            self.calls
+                .lock()
+                .expect("fixture calls lock")
+                .iter()
+                .filter(|(name, _)| name == method)
+                .map(|(_, args)| args.clone())
+                .collect()
+        }
+    }
+
+    impl Drop for Fixture {
+        fn drop(&mut self) {
+            self.stop.store(true, Ordering::Relaxed);
+            if let Some(handle) = self.handle.take() {
+                let _ = handle.join();
+            }
+        }
+    }
+
+    fn serve_fixture(
+        stream: TcpStream,
+        addr: SocketAddr,
+        calls: &Arc<Mutex<Vec<(String, Value)>>>,
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        stream.set_read_timeout(Some(Duration::from_secs(5)))?;
+        let mut reader = BufReader::new(&stream);
+        let mut request_line = String::new();
+        reader.read_line(&mut request_line)?;
+        let mut request_parts = request_line.split_whitespace();
+        let method = request_parts.next().unwrap_or_default();
+        let path = request_parts.next().unwrap_or_default();
+
+        let mut content_length = 0;
+        loop {
+            let mut line = String::new();
+            reader.read_line(&mut line)?;
+            if line == "\r\n" || line == "\n" || line.is_empty() {
+                break;
+            }
+            if let Some((name, value)) = line.split_once(':')
+                && name.eq_ignore_ascii_case("content-length")
+            {
+                content_length = value.trim().parse()?;
+            }
+        }
+        let mut body = vec![0u8; content_length];
+        reader.read_exact(&mut body)?;
+
+        let (status, reason, response) = match (method, path) {
+            ("GET", "/.well-known/jmap") => (200, "OK", session_json(addr)),
+            ("POST", "/api") => {
+                let request: Value = serde_json::from_slice(&body)?;
+                (200, "OK", jmap_response(&request, calls)?)
+            }
+            _ => (
+                404,
+                "Not Found",
+                json!({"error": "fixture route not found"}).to_string(),
+            ),
+        };
+        write_http(&stream, status, reason, &response)?;
+        Ok(())
+    }
+
+    fn jmap_response(
+        request: &Value,
+        calls: &Arc<Mutex<Vec<(String, Value)>>>,
+    ) -> Result<String, Box<dyn std::error::Error>> {
+        let method_calls = request["methodCalls"]
+            .as_array()
+            .ok_or("JMAP request has no methodCalls")?;
+        let mut method_responses = Vec::new();
+        for call in method_calls {
+            let method = call[0].as_str().ok_or("method call has no method name")?;
+            let args = call[1].clone();
+            let call_id = call[2].as_str().unwrap_or_default().to_string();
+            calls
+                .lock()
+                .expect("fixture calls lock")
+                .push((method.to_string(), args.clone()));
+
+            let result = match method {
+                "Identity/get" => json!({
+                    "accountId": ACCOUNT_ID,
+                    "state": STATE,
+                    "list": [
+                        {"id": "identity-sender", "name": "Sender", "email": "sender@example.invalid"}
+                    ],
+                    "notFound": []
+                }),
+                "Mailbox/get" => json!({
+                    "accountId": ACCOUNT_ID,
+                    "state": STATE,
+                    "list": [
+                        {"id": "mailbox-sent", "name": "Sent", "role": "sent",
+                            "totalEmails": 0, "unreadEmails": 0, "parentId": null},
+                        {"id": "mailbox-drafts", "name": "Drafts", "role": "drafts",
+                            "totalEmails": 0, "unreadEmails": 0, "parentId": null}
+                    ],
+                    "notFound": []
+                }),
+                "Email/set" => created_response(
+                    json!({
+                        "id": "fixture-email-1",
+                        "blobId": "fixture-blob-1",
+                        "threadId": "fixture-thread-1",
+                        "size": 1
+                    }),
+                    &args,
+                ),
+                "EmailSubmission/set" => {
+                    created_response(json!({"id": "fixture-submission-1"}), &args)
+                }
+                other => {
+                    method_responses.push(json!([
+                        "error",
+                        {"type": "unknownMethod",
+                            "description": format!("fixture does not implement {other}")},
+                        call_id
+                    ]));
+                    continue;
+                }
+            };
+            method_responses.push(json!([method, result, call_id]));
+        }
+        Ok(json!({
+            "sessionState": STATE,
+            "methodResponses": method_responses
+        })
+        .to_string())
+    }
+
+    fn created_response(object: Value, args: &Value) -> Value {
+        let create_id = args["create"]
+            .as_object()
+            .and_then(|create| create.keys().next())
+            .cloned()
+            .unwrap_or_else(|| "c0".into());
+        let mut created = serde_json::Map::new();
+        created.insert(create_id, object);
+        json!({
+            "accountId": ACCOUNT_ID,
+            "newState": STATE,
+            "created": created
+        })
+    }
+
+    fn session_json(addr: SocketAddr) -> String {
+        let base = format!("http://{addr}");
+        json!({
+            "capabilities": {},
+            "accounts": {
+                "fixture-account": {
+                    "name": "Fixture",
+                    "isPersonal": true,
+                    "isReadOnly": false,
+                    "accountCapabilities": {}
+                }
+            },
+            "primaryAccounts": {"urn:ietf:params:jmap:core": "fixture-account"},
+            "username": "test",
+            "apiUrl": format!("{base}/api"),
+            "downloadUrl": format!("{base}/download/{{accountId}}/{{blobId}}/{{name}}?type={{type}}"),
+            "uploadUrl": format!("{base}/upload/{{accountId}}/"),
+            "eventSourceUrl": format!("{base}/events?types={{types}}&closeafter={{closeafter}}&ping={{ping}}"),
+            "state": STATE
+        })
+        .to_string()
+    }
+
+    fn write_http(
+        mut stream: &TcpStream,
+        status: u16,
+        reason: &str,
+        body: &str,
+    ) -> std::io::Result<()> {
+        write!(
+            stream,
+            "HTTP/1.1 {status} {reason}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        )?;
+        stream.flush()
+    }
+
+    fn fixture_config(url: &str) -> AccountConfig {
+        AccountConfig {
+            name: "fixture".into(),
+            url: url.into(),
+            username: "test".into(),
+            password_env: None,
+            password_command: None,
+        }
+    }
+
+    async fn connect_fixture(config: &AccountConfig) -> JmapClient {
+        let password = Secret::new("fixture-password".into());
+        JmapClient::connect_with_password(config, &password)
+            .await
+            .expect("connect to local fixture")
+    }
+
+    fn fixture_recipients() -> Vec<String> {
+        vec!["destinatario@example.invalid".into()]
+    }
+
+    fn compose<'a>(
+        to: &'a [String],
+        body: &'a str,
+        html_body: Option<&'a str>,
+    ) -> ComposeEmail<'a> {
+        ComposeEmail {
+            from: "sender@example.invalid",
+            to,
+            subject: "Synthetic fixture test",
+            body,
+            html_body,
+            ..Default::default()
+        }
+    }
+
+    fn created_email_args(call: &Value) -> Value {
+        call["create"]
+            .as_object()
+            .expect("Email/set create")
+            .values()
+            .next()
+            .expect("created email args")
+            .clone()
+    }
+
+    fn assert_text_only_payload(created: &Value, plain: &str) {
+        assert!(
+            created.get("bodyStructure").is_none(),
+            "text-only payload must not have bodyStructure: {created}"
+        );
+        assert!(
+            created.get("htmlBody").is_none(),
+            "text-only payload must not have htmlBody: {created}"
+        );
+        let body_values = created["bodyValues"].as_object().expect("bodyValues");
+        assert_eq!(body_values.len(), 1, "{created}");
+        assert_eq!(body_values["1"]["value"], json!(plain));
+        assert_eq!(created["textBody"], json!([{"partId": "1"}]));
+    }
+
+    fn assert_multipart_payload(created: &Value, plain: &str, html: &str) {
+        assert!(
+            created.get("bodyStructure").is_none(),
+            "multipart payload must not have bodyStructure: {created}"
+        );
+        let body_values = created["bodyValues"].as_object().expect("bodyValues");
+        assert_eq!(body_values.len(), 2, "{created}");
+        assert_eq!(body_values["1"]["value"], json!(plain));
+        assert_eq!(body_values["2"]["value"], json!(html));
+        assert_eq!(
+            created["textBody"],
+            json!([{"partId": "1", "type": "text/plain"}])
+        );
+        assert_eq!(
+            created["htmlBody"],
+            json!([{"partId": "2", "type": "text/html"}])
+        );
+    }
+
+    #[tokio::test]
+    async fn text_only_send_and_draft_keep_the_plain_payload() {
+        let fixture = Fixture::start();
+        let client = connect_fixture(&fixture_config(&fixture.url)).await;
+        let to = fixture_recipients();
+
+        let sent_id = client
+            .send_email(&compose(&to, "Plain body", None))
+            .await
+            .expect("text-only send");
+        assert_eq!(sent_id, "fixture-email-1");
+        let draft_id = client
+            .create_draft(&compose(&to, "Plain draft", None))
+            .await
+            .expect("text-only draft");
+        assert_eq!(draft_id, "fixture-email-1");
+
+        let email_sets = fixture.calls("Email/set");
+        assert_eq!(
+            email_sets.len(),
+            2,
+            "one Email/set for send and one for draft"
+        );
+        let sent = created_email_args(&email_sets[0]);
+        assert_text_only_payload(&sent, "Plain body");
+        assert_eq!(sent["mailboxIds"], json!({"mailbox-sent": true}));
+        assert!(sent["keywords"].get("$draft").is_none());
+
+        let draft = created_email_args(&email_sets[1]);
+        assert_text_only_payload(&draft, "Plain draft");
+        assert_eq!(draft["mailboxIds"], json!({"mailbox-drafts": true}));
+        assert!(draft["keywords"].get("$draft").is_some());
+
+        assert_eq!(fixture.calls("EmailSubmission/set").len(), 1);
+    }
+
+    #[tokio::test]
+    async fn html_send_produces_multipart_alternative_payload() {
+        let fixture = Fixture::start();
+        let client = connect_fixture(&fixture_config(&fixture.url)).await;
+        let to = fixture_recipients();
+        let html = "<p>HTML <a href=\"https://example.invalid/path\">link</a></p>";
+
+        let id = client
+            .send_email(&compose(&to, "Plain body", Some(html)))
+            .await
+            .expect("HTML send");
+        assert_eq!(id, "fixture-email-1");
+
+        let email_sets = fixture.calls("Email/set");
+        assert_eq!(email_sets.len(), 1);
+        let created = created_email_args(&email_sets[0]);
+        assert_multipart_payload(&created, "Plain body", html);
+        assert_eq!(created["mailboxIds"], json!({"mailbox-sent": true}));
+
+        let submissions = fixture.calls("EmailSubmission/set");
+        assert_eq!(submissions.len(), 1);
+        let submission = submissions[0]["create"]
+            .as_object()
+            .expect("EmailSubmission/set create")
+            .values()
+            .next()
+            .expect("created submission args");
+        assert_eq!(submission["identityId"], json!("identity-sender"));
+    }
+
+    #[tokio::test]
+    async fn invalid_html_fails_before_any_jmap_request() {
+        let fixture = Fixture::start();
+        let client = connect_fixture(&fixture_config(&fixture.url)).await;
+        let to = fixture_recipients();
+        let oversized = format!("<p>{}</p>", "a".repeat(MAX_HTML_BODY_BYTES));
+        let cases = [
+            ("Plain fallback".to_string(), String::new()),
+            ("Plain fallback".to_string(), "   \t\n".to_string()),
+            (
+                "Plain fallback".to_string(),
+                "plain text without element".to_string(),
+            ),
+            ("Plain fallback".to_string(), "<p>unclosed".to_string()),
+            (
+                "Plain fallback".to_string(),
+                "<p><b>text</p></b>".to_string(),
+            ),
+            (
+                "Plain fallback".to_string(),
+                "<p title=\"unclosed>text</p>".to_string(),
+            ),
+            ("Plain fallback".to_string(), "<!-- unclosed".to_string()),
+            ("Plain fallback".to_string(), "<p>\u{0}</p>".to_string()),
+            ("Plain fallback".to_string(), oversized),
+            ("   ".to_string(), "<p>Valid fragment</p>".to_string()),
+        ];
+
+        for (body, html) in cases {
+            let compose = compose(&to, &body, Some(&html));
+            let err = client
+                .send_email(&compose)
+                .await
+                .expect_err("invalid HTML must fail send");
+            assert!(
+                matches!(err, AppError::InvalidParams(_)),
+                "unexpected send error: {err:?}"
+            );
+
+            let err = client
+                .create_draft(&compose)
+                .await
+                .expect_err("invalid HTML must fail draft");
+            assert!(
+                matches!(err, AppError::InvalidParams(_)),
+                "unexpected draft error: {err:?}"
+            );
+        }
+
+        assert_eq!(fixture.calls("Email/set").len(), 0, "no Email/set allowed");
+        assert_eq!(
+            fixture.calls("EmailSubmission/set").len(),
+            0,
+            "no EmailSubmission/set allowed"
+        );
+        assert_eq!(fixture.calls("Identity/get").len(), 0);
+        assert_eq!(fixture.calls("Mailbox/get").len(), 0);
+    }
+
+    #[tokio::test]
+    async fn html_draft_produces_multipart_alternative_with_draft_keyword() {
+        let fixture = Fixture::start();
+        let client = connect_fixture(&fixture_config(&fixture.url)).await;
+        let to = fixture_recipients();
+        let html = "<div><p>HTML draft</p><br></div>";
+
+        let id = client
+            .create_draft(&compose(&to, "Plain draft fallback", Some(html)))
+            .await
+            .expect("HTML draft");
+        assert_eq!(id, "fixture-email-1");
+
+        let email_sets = fixture.calls("Email/set");
+        assert_eq!(email_sets.len(), 1);
+        let created = created_email_args(&email_sets[0]);
+        assert_multipart_payload(&created, "Plain draft fallback", html);
+        assert_eq!(created["mailboxIds"], json!({"mailbox-drafts": true}));
+        assert!(
+            created["keywords"].get("$draft").is_some(),
+            "draft payload must keep $draft: {created}"
+        );
+        assert!(fixture.calls("EmailSubmission/set").is_empty());
     }
 }

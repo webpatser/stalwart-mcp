@@ -1,4 +1,4 @@
-use crate::jmap::mail::{ComposeEmail, SearchFilters};
+use crate::jmap::mail::{ComposeEmail, SearchFilters, validate_html_body};
 use crate::jmap::thread;
 use crate::mcp::StalwartMcp;
 use rmcp::handler::server::wrapper::Parameters;
@@ -163,8 +163,12 @@ pub struct DraftArgs {
     pub to: Vec<String>,
     /// Email subject
     pub subject: String,
-    /// Plain text email body
+    /// Plain text email body (required fallback when `html` is provided)
     pub body: String,
+    /// Optional HTML body, validated and sent as multipart/alternative with
+    /// the plain text body as fallback
+    #[serde(default)]
+    pub html: Option<String>,
     /// CC email addresses
     #[serde(default)]
     pub cc: Vec<String>,
@@ -180,8 +184,12 @@ pub struct SendArgs {
     pub to: Vec<String>,
     /// Email subject
     pub subject: String,
-    /// Plain text email body
+    /// Plain text email body (required fallback when `html` is provided)
     pub body: String,
+    /// Optional HTML body, validated and sent as multipart/alternative with
+    /// the plain text body as fallback
+    #[serde(default)]
+    pub html: Option<String>,
     /// CC email addresses
     #[serde(default)]
     pub cc: Vec<String>,
@@ -211,6 +219,15 @@ fn validate_recipients(addrs: &[String]) -> Result<(), ErrorData> {
         }
     }
     Ok(())
+}
+
+fn validate_body_html(body: &str, html: Option<&str>) -> Result<(), ErrorData> {
+    match html {
+        Some(html) => {
+            validate_html_body(body, html).map_err(|e| ErrorData::invalid_params(e, None))
+        }
+        None => Ok(()),
+    }
 }
 
 #[tool_router]
@@ -520,6 +537,7 @@ impl StalwartMcp {
         tracing::info!(event = "mail_draft", account = ?args.account, to = ?args.to, subject = %args.subject, "Tool called");
         validate_recipients(&args.to)?;
         validate_recipients(&args.cc)?;
+        validate_body_html(&args.body, args.html.as_deref())?;
 
         let client = self
             .accounts
@@ -546,6 +564,7 @@ impl StalwartMcp {
                 cc: &args.cc,
                 subject: &args.subject,
                 body: &args.body,
+                html_body: args.html.as_deref(),
                 in_reply_to: in_reply_to.as_deref(),
                 references: references.as_deref(),
             })
@@ -575,6 +594,7 @@ impl StalwartMcp {
 
         validate_recipients(&args.to)?;
         validate_recipients(&args.cc)?;
+        validate_body_html(&args.body, args.html.as_deref())?;
 
         tracing::info!(event = "mail_send", account = ?args.account, to = ?args.to, subject = %args.subject, "Sending email");
 
@@ -602,6 +622,7 @@ impl StalwartMcp {
                 cc: &args.cc,
                 subject: &args.subject,
                 body: &args.body,
+                html_body: args.html.as_deref(),
                 in_reply_to: in_reply_to.as_deref(),
                 references: references.as_deref(),
             })
@@ -908,5 +929,77 @@ mod tests {
         assert!(schema["properties"]["permanent"].is_object(), "{schema}");
         let required = schema["required"].as_array().cloned().unwrap_or_default();
         assert!(!required.iter().any(|r| r == "permanent"), "{schema}");
+    }
+
+    #[test]
+    fn send_and_draft_args_accept_optional_html() {
+        let send: SendArgs = serde_json::from_str(
+            r#"{"to":["destinatario@example.invalid"],"subject":"subject","body":"plain body","html":"<p>HTML body</p>"}"#,
+        )
+        .expect("send args");
+        assert_eq!(send.html.as_deref(), Some("<p>HTML body</p>"));
+        let draft: DraftArgs = serde_json::from_str(
+            r#"{"to":["destinatario@example.invalid"],"subject":"subject","body":"plain body","html":"<p>HTML body</p>"}"#,
+        )
+        .expect("draft args");
+        assert_eq!(draft.html.as_deref(), Some("<p>HTML body</p>"));
+
+        let send: SendArgs = serde_json::from_str(
+            r#"{"to":["destinatario@example.invalid"],"subject":"subject","body":"plain body"}"#,
+        )
+        .expect("send args without html");
+        assert_eq!(send.html, None);
+        let draft: DraftArgs = serde_json::from_str(
+            r#"{"to":["destinatario@example.invalid"],"subject":"subject","body":"plain body"}"#,
+        )
+        .expect("draft args without html");
+        assert_eq!(draft.html, None);
+
+        for schema in [
+            serde_json::to_value(schemars::schema_for!(SendArgs)).expect("send schema"),
+            serde_json::to_value(schemars::schema_for!(DraftArgs)).expect("draft schema"),
+        ] {
+            assert!(schema["properties"]["html"].is_object(), "{schema}");
+            let required = schema["required"].as_array().cloned().unwrap_or_default();
+            assert!(!required.iter().any(|r| r == "html"), "{schema}");
+        }
+    }
+
+    #[tokio::test]
+    async fn mail_draft_rejects_invalid_html_as_invalid_params() {
+        let server = crate::mcp::test_support::server(None).await;
+        let err = server
+            .mail_draft(Parameters(DraftArgs {
+                account: None,
+                to: vec!["destinatario@example.invalid".into()],
+                subject: "HTML draft".into(),
+                body: "Plain fallback".into(),
+                html: Some("<p>unclosed".into()),
+                cc: Vec::new(),
+                reply_to_id: Some("message-1".into()),
+            }))
+            .await
+            .expect_err("invalid HTML draft");
+        assert_eq!(err.code, rmcp::model::ErrorCode::INVALID_PARAMS);
+        assert!(err.message.contains("Unclosed"), "{err:?}");
+    }
+
+    #[tokio::test]
+    async fn mail_send_remains_disabled_by_default_with_html() {
+        let server = crate::mcp::test_support::server(None).await;
+        let err = server
+            .mail_send(Parameters(SendArgs {
+                account: None,
+                to: vec!["destinatario@example.invalid".into()],
+                subject: "HTML send".into(),
+                body: "Plain fallback".into(),
+                html: Some("<p>HTML body</p>".into()),
+                cc: Vec::new(),
+                reply_to_id: None,
+            }))
+            .await
+            .expect_err("default send capability must refuse");
+        assert_eq!(err.code, rmcp::model::ErrorCode::INVALID_REQUEST);
+        assert!(err.message.contains("capabilities.send = true"), "{err:?}");
     }
 }
