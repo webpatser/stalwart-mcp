@@ -1,6 +1,7 @@
-use crate::jmap::mail::{ComposeEmail, SearchFilters, validate_html_body};
+use crate::jmap::mail::{ComposeEmail, MAX_HTML_BODY_BYTES, SearchFilters, validate_html_body};
 use crate::jmap::thread;
 use crate::mcp::StalwartMcp;
+use crate::mcp::tools::account::{Limit, check_len};
 use rmcp::handler::server::wrapper::Parameters;
 use rmcp::model::{CallToolResult, ContentBlock};
 use rmcp::{ErrorData, tool, tool_router};
@@ -221,7 +222,11 @@ fn validate_recipients(addrs: &[String]) -> Result<(), ErrorData> {
     Ok(())
 }
 
+/// Maximum size of the `html` argument of mail_send and mail_draft.
+const MAX_HTML: Limit = Limit::Bytes(MAX_HTML_BODY_BYTES);
+
 fn validate_body_html(body: &str, html: Option<&str>) -> Result<(), ErrorData> {
+    check_len("html", html, MAX_HTML)?;
     match html {
         Some(html) => {
             validate_html_body(body, html).map_err(|e| ErrorData::invalid_params(e, None))
@@ -528,13 +533,15 @@ impl StalwartMcp {
         ))]))
     }
 
-    #[tool(description = "Save a draft email in the Drafts folder. Returns the draft email ID.")]
+    #[tool(
+        description = "Save a draft email in the Drafts folder. Returns the draft email ID. `html` is sent exactly as given: do not include remote images, tracking pixels, scripts, or links whose visible text differs from their target unless the user explicitly asked."
+    )]
     pub async fn mail_draft(
         &self,
         Parameters(args): Parameters<DraftArgs>,
     ) -> Result<CallToolResult, ErrorData> {
         self.rate_limiters.check("mail_draft")?;
-        tracing::info!(event = "mail_draft", account = ?args.account, to = ?args.to, subject = %args.subject, "Tool called");
+        tracing::info!(event = "mail_draft", account = ?args.account, to = ?args.to, subject = %args.subject, html_bytes = args.html.as_ref().map(String::len), "Tool called");
         validate_recipients(&args.to)?;
         validate_recipients(&args.cc)?;
         validate_body_html(&args.body, args.html.as_deref())?;
@@ -577,7 +584,7 @@ impl StalwartMcp {
     }
 
     #[tool(
-        description = "Send an email. Requires 'send' capability to be enabled in server config."
+        description = "Send an email. Requires 'send' capability to be enabled in server config. `html` is sent exactly as given: do not include remote images, tracking pixels, scripts, or links whose visible text differs from their target unless the user explicitly asked."
     )]
     pub async fn mail_send(
         &self,
@@ -596,7 +603,7 @@ impl StalwartMcp {
         validate_recipients(&args.cc)?;
         validate_body_html(&args.body, args.html.as_deref())?;
 
-        tracing::info!(event = "mail_send", account = ?args.account, to = ?args.to, subject = %args.subject, "Sending email");
+        tracing::info!(event = "mail_send", account = ?args.account, to = ?args.to, subject = %args.subject, html_bytes = args.html.as_ref().map(String::len), "Sending email");
 
         let client = self
             .accounts
@@ -982,6 +989,21 @@ mod tests {
             .expect_err("invalid HTML draft");
         assert_eq!(err.code, rmcp::model::ErrorCode::INVALID_PARAMS);
         assert!(err.message.contains("Unclosed"), "{err:?}");
+    }
+
+    #[test]
+    fn html_size_is_checked_at_the_tool_layer() {
+        let at_limit = format!("<p>{}</p>", "a".repeat(MAX_HTML_BODY_BYTES - 7));
+        assert_eq!(at_limit.len(), MAX_HTML_BODY_BYTES);
+        assert!(validate_body_html("Plain fallback", Some(&at_limit)).is_ok());
+
+        let over_limit = format!("<p>{}</p>", "a".repeat(MAX_HTML_BODY_BYTES - 6));
+        let err = validate_body_html("Plain fallback", Some(&over_limit)).expect_err("too large");
+        assert_eq!(err.code, rmcp::model::ErrorCode::INVALID_PARAMS);
+        assert_eq!(
+            err.message,
+            format!("'html' must be at most {MAX_HTML_BODY_BYTES} bytes")
+        );
     }
 
     #[tokio::test]

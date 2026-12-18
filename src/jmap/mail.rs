@@ -181,8 +181,9 @@ pub struct ComposeEmail<'a> {
     pub references: Option<&'a str>,
 }
 
-/// Maximum size of an optional HTML body, in bytes.
-const MAX_HTML_BODY_BYTES: usize = 256 * 1024;
+/// Maximum size of an optional HTML body, in bytes. The tool layer checks it
+/// first (as `html`); `validate_html_body` keeps it for direct library callers.
+pub(crate) const MAX_HTML_BODY_BYTES: usize = 256 * 1024;
 
 /// HTML elements that never have content or a closing tag.
 const HTML_VOID_ELEMENTS: &[&str] = &[
@@ -1403,8 +1404,16 @@ fn sender_from(
             })
         })
         .collect();
-    let identity = pick_identity(&identities, preferred, require_exact)
-        .ok_or_else(|| AppError::JmapRequest("No identity found for sending".into()))?;
+    let identity = pick_identity(&identities, preferred, require_exact).ok_or_else(|| {
+        if require_exact {
+            // A local configuration mismatch, so the client sees the address.
+            AppError::Refused(format!(
+                "from address '{preferred}' matches none of the account's sending identities (see identity_list)"
+            ))
+        } else {
+            AppError::JmapRequest("No identity found for sending".into())
+        }
+    })?;
     Ok(Sender {
         identity_id: identity.id.to_string(),
         address: identity.sender_address(),
@@ -1664,8 +1673,16 @@ mod set_response_tests {
         let sender =
             sender_from(&identities, "missing@example.invalid", false).expect("legacy fallback");
         assert_eq!(sender.identity_id, "i1");
-        assert!(sender_from(&identities, "missing@example.invalid", true).is_err());
-        assert!(sender_from(&identities, "alice", true).is_err());
+        let err = sender_from(&identities, "missing@example.invalid", true)
+            .expect_err("no exact identity");
+        assert!(
+            matches!(&err, AppError::Refused(msg) if msg == "from address 'missing@example.invalid' matches none of the account's sending identities (see identity_list)"),
+            "{err:?}"
+        );
+        assert!(matches!(
+            sender_from(&identities, "alice", true),
+            Err(AppError::Refused(_))
+        ));
         assert!(sender_from(&[], "alice", false).is_err());
     }
 

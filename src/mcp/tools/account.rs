@@ -65,7 +65,7 @@ const MAX_VACATION_DAYS: i64 = 90;
 
 /// A maximum input length, in characters or in bytes.
 #[derive(Debug, Clone, Copy)]
-enum Limit {
+pub(super) enum Limit {
     Chars(usize),
     Bytes(usize),
 }
@@ -77,7 +77,7 @@ const MAX_VACATION_SUBJECT: Limit = Limit::Chars(998);
 const MAX_VACATION_BODY: Limit = Limit::Bytes(64 * 1024);
 
 /// Reject `value` when it is longer than `limit`.
-fn check_len(field: &str, value: Option<&str>, limit: Limit) -> Result<(), ErrorData> {
+pub(super) fn check_len(field: &str, value: Option<&str>, limit: Limit) -> Result<(), ErrorData> {
     let Some(value) = value else {
         return Ok(());
     };

@@ -27,8 +27,8 @@ Existing Gmail and Outlook MCP servers route queries through Google/Microsoft AP
 | `mail_bulk_junk` | Bulk mark emails as junk/notjunk in a single JMAP request |
 | `mail_bulk_delete` | Delete multiple emails in a single JMAP request: moves them to Trash by default (fails if no Trash mailbox exists); `permanent: true` destroys them and requires `capabilities.delete` |
 | `mail_bulk_read` | Bulk mark emails as read in a single JMAP request |
-| `mail_draft` | Save draft in Drafts folder |
-| `mail_send` | Send email (requires `capabilities.send = true` in config) |
+| `mail_draft` | Save draft in Drafts folder; optional `html` body (at most 256 KiB, well-formed, sent as given) next to the required plain text `body` |
+| `mail_send` | Send email (requires `capabilities.send = true` in config); optional `html` body as for `mail_draft` |
 | `spam_train` | Store emails as spam or ham training samples for Stalwart's FTRL spam classifier, which activates once 100 spam and 100 ham samples are stored, via JMAP `x:SpamTrainingSample/set` (Stalwart 1.1+; the account needs the server permission to create samples; requires `capabilities.spam_training = true`) |
 | `spam_sender_add` | Add an address or a whole domain to the safe or blocked sender list (`list`, `address`; a safe-sender domain is written `@domain.tld`, for example `@example.org`, no wildcards) (Stalwart 1.2+; requires `capabilities.spam_training = true`) |
 | `spam_sender_remove` | Remove sender list entries (`list`, `ids`) by explicit ID (at most 100 per call; requires `capabilities.spam_training = true`) |
@@ -106,7 +106,7 @@ To pick a build for your server, take the newest tag whose first three numbers a
 | `1.3.0-2`    | 1.3.0    |
 | `1.3.1-1`    | 1.3.1    |
 
-Test coverage for `1.3.1-1`: unit tests pass; the integration tests and `scripts/e2e.py` were not run; read-only `mail_list_folders` verified live against Stalwart 1.3.1 with the 1.3.0-2 binary.
+Test coverage for `1.3.1-1`: the unit tests pass (284), and CI and the release build pass on macOS, Linux and Windows; the integration tests and `scripts/e2e.py` were not run; the only live check is read-only `mail_list_folders` against Stalwart 1.3.1.
 
 Test coverage for `1.3.0-2`: the unit tests pass; the fixes new in this release have not been run against a live server.
 
@@ -198,6 +198,8 @@ password_command = ["/usr/bin/security", "find-generic-password", "-s", "stalwar
 name = "work"
 url = "https://mail.example.com"
 username = "work@example.com"
+# Optional: send as this exact identity (see identity_list) instead of username
+# from = "sales@example.com"
 # Read the password from an environment variable
 password_env = "STALWART_PASSWORD_WORK"
 
@@ -240,6 +242,10 @@ password_env = "STALWART_PASSWORD_WORK"
 # JWT secret for HTTP mode (auto-generated on first `token create`)
 # secret = "your-secret-here"
 ```
+
+### Sending identity
+
+`mail_send` and `mail_draft` send as the account's identity whose address matches `username`, or the first identity when none matches. Set `from = "address"` on an account to send as that identity instead: the address must match one of the account's identities exactly (case-insensitive; `identity_list` shows them), otherwise sending and drafting are refused with an error naming the address, with no fallback. `from` can only be set by editing the file: `account add` and `account edit` keep an existing `from` but have no flag for it.
 
 ### Passwords
 

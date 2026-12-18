@@ -2,9 +2,17 @@
 
 ## [1.3.1-1] - 2026-12-18
 
-Targets Stalwart 1.3.1. No API changes were needed for 1.3.1 and no tools were added or removed. This release refreshes every dependency to its latest version and bumps the GitHub Actions. Unit tests pass; the integration tests and `scripts/e2e.py` were not run; read-only `mail_list_folders` verified live against Stalwart 1.3.1 with the 1.3.0-2 binary.
+Targets Stalwart 1.3.1. No API changes were needed for 1.3.1 and no tools were added or removed. This release adds an exact sending identity and an optional HTML body, refreshes every dependency to its latest version and bumps the GitHub Actions. The unit tests pass (284), and CI and the release build pass on macOS, Linux and Windows; the integration tests and `scripts/e2e.py` were not run; the only live check is read-only `mail_list_folders` against Stalwart 1.3.1.
+
+### Added
+- An account can set `from = "address"` in the config file to send and draft as that exact identity. Without it the identity matching `username` is used, falling back to the first identity as before. A configured address that matches none of the account's identities is refused, with no fallback (#5, thanks @danielmrdev).
+- `mail_send` and `mail_draft` take an optional `html` body next to the plain text `body`, which stays required as the fallback. The HTML must be a well-formed fragment of at most 256 KiB without control characters (#6, thanks @danielmrdev).
 
 ### Changed
+- Follow-ups to #5 and #6: a configured `from` that matches no identity now names the address in the error ("from address '...' matches none of the account's sending identities (see identity_list)") instead of the generic "No identity found for sending". The `mail_send` and `mail_draft` descriptions ask not to include remote images, tracking pixels, scripts, or links whose visible text differs from their target unless the user asked. The audit log lines of both tools record `html_bytes`, and the `html` size limit is checked at the tool layer with the same limit helper as the vacation tools.
+
+### Fixed
+- The JMAP test fixtures from #6 failed on macOS, where accepted connections inherit the listener's non-blocking mode; they are now set back to blocking.
 - The `sieve_put` and `sieve_validate` descriptions now note that Stalwart 1.3.1+ refuses `:regex` patterns with look-around, back-references or atomic groups, so plain regexes should be used.
 
 ### Dependencies
