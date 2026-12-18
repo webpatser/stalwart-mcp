@@ -35,6 +35,10 @@ pub struct AccountConfig {
     pub name: String,
     pub url: String,
     pub username: String,
+    /// Sending identity email. Config-file only; when unset, `username` is
+    /// used. A configured address must match an identity exactly.
+    #[serde(default)]
+    pub from: Option<String>,
     /// Read the password from this environment variable. When neither this nor
     /// `password_command` is set, [`DEFAULT_PASSWORD_ENV`] is used.
     #[serde(default)]
@@ -116,6 +120,26 @@ impl AccountConfig {
             return Err(AppError::Config(format!(
                 "Account '{name}' has an empty username"
             )));
+        }
+        if let Some(from) = &self.from {
+            if from.trim().is_empty() {
+                return Err(AppError::Config(format!(
+                    "Account '{name}' has an empty from address"
+                )));
+            }
+            if from.chars().any(char::is_whitespace) {
+                return Err(AppError::Config(format!(
+                    "Account '{name}' has a from address with whitespace; it must be trimmed and contain none"
+                )));
+            }
+            let mut parts = from.split('@');
+            let local = parts.next().unwrap_or_default();
+            let domain = parts.next().unwrap_or_default();
+            if local.is_empty() || domain.is_empty() || parts.next().is_some() {
+                return Err(AppError::Config(format!(
+                    "Account '{name}' has an invalid from address '{from}': expected exactly one '@' with non-empty local and domain parts"
+                )));
+            }
         }
         if let PasswordSource::Command(argv) = self.password_source()?
             && argv.first().is_none_or(|p| p.is_empty())
@@ -585,6 +609,35 @@ mod tests {
     }
 
     #[test]
+    fn load_reads_from_and_rejects_invalid_addresses() {
+        let config =
+            load_str(&format!("{ACCOUNT}from = \"alias@example.invalid\"\n")).expect("valid from");
+        assert_eq!(
+            config.accounts[0].from.as_deref(),
+            Some("alias@example.invalid")
+        );
+        assert_eq!(
+            load_str(ACCOUNT).expect("from omitted").accounts[0].from,
+            None
+        );
+
+        for from in [
+            "",
+            " ",
+            " alias@example.invalid",
+            "alias@example.invalid ",
+            "alias @example.invalid",
+            "alias@example.invalid@extra",
+            "@example.invalid",
+            "alias@",
+            "alias.example.invalid",
+        ] {
+            let err = load_err(&format!("{ACCOUNT}from = {from:?}\n"));
+            assert!(err.contains("from"), "from={from:?}: {err}");
+        }
+    }
+
+    #[test]
     fn load_requires_accounts_but_load_allow_empty_does_not() {
         let (_dir, path) = write_config("[server]\nbind = \"127.0.0.1:3001\"\n");
         let err = AppConfig::load(Some(&path))
@@ -736,6 +789,7 @@ mod tests {
             name: "a".into(),
             url: "https://mail.example.com".into(),
             username: "user@example.com".into(),
+            from: None,
             password_env: None,
             password_command: Some(vec![
                 "/bin/sh".into(),
@@ -774,6 +828,7 @@ mod tests {
             name: "work".into(),
             url: "https://mail.example.com".into(),
             username: "user@example.com".into(),
+            from: None,
             password_env: None,
             password_command: Some(argv.to_vec()),
         };
