@@ -1,5 +1,10 @@
 # Changelog
 
+## [Unreleased]
+
+### Added
+- CI job `integration` runs the integration tests and `scripts/e2e.py --send` against a throwaway Stalwart 1.3.1 started in the job, on every pull request and push to `main`. `scripts/ci-stalwart.sh` starts and bootstraps that server and can be used locally with Docker. The vacation cleanup in `tests/integration_account.rs` and `scripts/e2e.py` now also accepts the server-managed `managed` script that Stalwart 1.2+ creates on the first vacation update.
+
 ## [1.3.1-1] - 2026-12-18
 
 Targets Stalwart 1.3.1. No API changes were needed for 1.3.1 and no tools were added or removed. This release adds an exact sending identity and an optional HTML body, refreshes every dependency to its latest version and bumps the GitHub Actions. The unit tests pass (284), and CI and the release build pass on macOS, Linux and Windows; the integration tests and `scripts/e2e.py` were not run; the only live check is read-only `mail_list_folders` against Stalwart 1.3.1.

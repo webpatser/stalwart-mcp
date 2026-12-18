@@ -356,7 +356,8 @@ async fn test_vacation_roundtrip_restores_state() {
     eprintln!("vacation restored and equal to the prior state");
     let stored = ok("VacationResponse/set (test state)", stored);
 
-    // An account without a vacation script gets one on the first update.
+    // An account without a vacation script gets one on the first update:
+    // "vacation" before Stalwart 1.2, the server-managed "managed" since.
     if let (Ok(before), Ok(after)) = (scripts_before, sieve_scripts(&client).await) {
         let added: Vec<_> = after
             .iter()
@@ -364,7 +365,7 @@ async fn test_vacation_roundtrip_restores_state() {
             .collect();
         for (id, name, active) in &added {
             assert!(
-                name == "vacation" && !active,
+                (name == "vacation" || name == "managed") && !active,
                 "unexpected new sieve script {name:?} (active {active})"
             );
             let raw = ok("raw client", client.raw());
@@ -381,10 +382,10 @@ async fn test_vacation_roundtrip_restores_state() {
                         .as_array()
                         .is_some_and(|d| d.iter().any(|x| x == id.as_str())) =>
                 {
-                    eprintln!("destroyed the inactive 'vacation' sieve script the update created");
+                    eprintln!("destroyed the inactive {name:?} sieve script the update created");
                 }
                 other => eprintln!(
-                    "!!!!! could not destroy the 'vacation' sieve script the update created: {other:?} !!!!!"
+                    "!!!!! could not destroy the {name:?} sieve script the update created: {other:?} !!!!!"
                 ),
             }
         }

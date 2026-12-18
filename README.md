@@ -559,6 +559,18 @@ export STALWART_TEST_SEND_TO="someone-who-agreed@example.com"
 cargo test --locked --test integration_mail test_send_email -- --ignored --nocapture
 ```
 
+### Running the integration tests against a throwaway server
+
+CI runs the integration tests and `scripts/e2e.py --send` against a fresh Stalwart 1.3.1 in Docker on every pull request and push to `main`. `scripts/ci-stalwart.sh` does the setup and works the same locally with Docker: it starts the pinned `stalwartlabs/stalwart` image on `http://127.0.0.1:8080` (override with `STALWART_PORT`), completes the bootstrap, creates the domain `example.org` with the users `test@example.org` and `inbox@example.org` (random passwords), seeds one message in the test Inbox and prints the `STALWART_TEST_*` variables. The send test delivers to `inbox@example.org` on the same server; nothing leaves the container.
+
+```bash
+eval "$(scripts/ci-stalwart.sh start)"
+cargo test --locked --no-fail-fast --test integration_account --test integration_mail -- --ignored --test-threads=1
+cargo build --locked && python3 -I scripts/e2e.py --send --bin target/debug/stalwart-mcp
+scripts/ci-stalwart.sh logs   # server log
+scripts/ci-stalwart.sh stop   # remove the container and its data
+```
+
 ### End-to-end script
 
 `scripts/e2e.py` drives an installed `stalwart-mcp` binary as an MCP client, over stdio and streamable HTTP, against a live Stalwart. It needs only the Python 3 standard library.
