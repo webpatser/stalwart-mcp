@@ -1,8 +1,10 @@
 # stalwart-mcp
 
-[![CI](https://github.com/webpatser/stalwart-mcp/actions/workflows/ci.yml/badge.svg)](https://github.com/webpatser/stalwart-mcp/actions/workflows/ci.yml) [![Release](https://img.shields.io/github/v/release/webpatser/stalwart-mcp)](https://github.com/webpatser/stalwart-mcp/releases/latest) [![License: AGPL-3.0](https://img.shields.io/badge/license-AGPL--3.0-blue)](LICENSE) [![Rust 1.100+](https://img.shields.io/badge/rust-1.100%2B-orange)](#requirements) [![Tested against Stalwart 1.3.1](https://img.shields.io/badge/tested%20against-Stalwart%201.3.1-informational)](docs/TESTING.md)
+[![CI](https://github.com/webpatser/stalwart-mcp/actions/workflows/ci.yml/badge.svg)](https://github.com/webpatser/stalwart-mcp/actions/workflows/ci.yml) [![Release](https://img.shields.io/github/v/release/webpatser/stalwart-mcp)](https://github.com/webpatser/stalwart-mcp/releases/latest) [![License: AGPL-3.0](https://img.shields.io/badge/license-AGPL--3.0-blue)](LICENSE) [![Rust 1.100+](https://img.shields.io/badge/rust-1.100%2B-orange)](#requirements) [![Tested against Stalwart 1.3.1](https://img.shields.io/badge/tested%20against-Stalwart%201.3.1-informational)](docs/TESTING.md) [![Docs](https://img.shields.io/badge/docs-documentation.downsized.nl-blue)](https://documentation.downsized.nl/stalwart-mcp)
 
 A Rust-based [MCP](https://modelcontextprotocol.io/) server for [Stalwart Mail Server](https://stalw.art/). It lets AI assistants access mail via JMAP while keeping your data under your own jurisdiction.
+
+**Documentation:** setup guides for Homebrew, Claude Code, Claude Desktop, ChatGPT, Codex and other clients at [documentation.downsized.nl/stalwart-mcp](https://documentation.downsized.nl/stalwart-mcp).
 
 ## Why
 
@@ -290,6 +292,8 @@ export STALWART_PASSWORD_WORK="work-password"
 ```
 
 ## Connecting a client
+
+Per-client guides: [Claude Code](https://documentation.downsized.nl/stalwart-mcp/1.x/claude-code), [Claude Desktop](https://documentation.downsized.nl/stalwart-mcp/1.x/claude-desktop), [ChatGPT](https://documentation.downsized.nl/stalwart-mcp/1.x/chatgpt), [Codex CLI](https://documentation.downsized.nl/stalwart-mcp/1.x/codex-cli) and [other clients](https://documentation.downsized.nl/stalwart-mcp/1.x/other-clients).
 
 This is the one place for client setup. Stdio is the default for local use; HTTP is for remote or shared use.
 
