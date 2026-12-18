@@ -102,6 +102,7 @@ CI has run the integration tests and the end-to-end script against a throwaway S
 
 | Release | Stalwart | Coverage |
 |---------|----------|----------|
+| `1.3.1-3` | 1.3.1 | Unit, integration (18) and end-to-end (107 checks) tests in CI against a throwaway server. |
 | `1.3.1-2` | 1.3.1 | Unit, integration (18) and end-to-end (107 checks) tests in CI against a throwaway server. |
 | `1.3.1-1` | 1.3.1 | Unit tests (284); CI and release build on macOS, Linux and Windows. Live check: read-only `mail_list_folders`. |
 | `1.3.0-2` | 1.3.0 | Unit tests; the fixes new in this release were not run against a live server. |
