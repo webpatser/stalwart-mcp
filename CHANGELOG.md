@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.3.1-3] - 2026-12-18
+
+### Added
+- The macOS binaries are signed with a developer certificate and notarized, so Gatekeeper no longer warns about them. Windows binaries stay unsigned.
+- Homebrew cask for macOS (Apple silicon and Intel): `brew install --cask webpatser/tap/stalwart-mcp`, upgrade with `brew upgrade --cask stalwart-mcp`. The binary lands at `/opt/homebrew/bin/stalwart-mcp` on Apple silicon and `/usr/local/bin/stalwart-mcp` on Intel. Documentation: https://documentation.downsized.nl/stalwart-mcp
+
 ## [1.3.1-2] - 2026-12-18
 
 ### Added

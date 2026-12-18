@@ -1,0 +1,32 @@
+cask "stalwart-mcp" do
+  arch arm: "aarch64", intel: "x86_64"
+
+  version "@VERSION@"
+  sha256 arm:   "@SHA256_ARM@",
+         intel: "@SHA256_INTEL@"
+
+  url "https://github.com/webpatser/stalwart-mcp/releases/download/v#{version}/stalwart-mcp-#{version}-#{arch}-apple-darwin.tar.gz"
+  name "stalwart-mcp"
+  desc "MCP server for Stalwart Mail Server with mail, calendar and contacts via JMAP"
+  homepage "https://github.com/webpatser/stalwart-mcp"
+
+  livecheck do
+    url :url
+    regex(/^v?(\d+(?:\.\d+)+(?:-\d+)?)$/i)
+    strategy :github_latest
+  end
+
+  depends_on :macos
+
+  binary "stalwart-mcp-#{version}-#{arch}-apple-darwin/stalwart-mcp"
+
+  zap trash: "~/.config/stalwart-mcp"
+
+  caveats <<~EOS
+    Add a Stalwart account and write the config file with:
+      stalwart-mcp account add
+
+    Connecting an MCP client is described at:
+      https://documentation.downsized.nl/stalwart-mcp
+  EOS
+end
