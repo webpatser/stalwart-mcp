@@ -43,7 +43,7 @@ import urllib.parse
 import urllib.request
 from datetime import datetime, timedelta, timezone
 
-VERSION = "1.3.0-2"
+VERSION = "1.3.1-1"
 ACCOUNT = "e2e"
 OTHER_ACCOUNT = "e2e-other"
 TS = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")

@@ -215,7 +215,7 @@ impl ConfigDocument {
             Some(pos) => pos.is_some() && pos == max,
         };
         if renders_last {
-            table.set_position(max.map_or(0, |m| m + 1));
+            table.set_position(Some(max.map_or(0, |m| m + 1)));
             let trailing = self.doc.trailing().as_str().unwrap_or_default().to_string();
             if !trailing.is_empty() {
                 let mut prefix = trailing;
@@ -548,7 +548,7 @@ impl Drop for TempGuard {
 }
 
 /// The highest `position` of any table below `table`.
-fn max_table_position(table: &Table, max: &mut Option<usize>) {
+fn max_table_position(table: &Table, max: &mut Option<isize>) {
     for (_, item) in table.iter() {
         let tables: Vec<&Table> = match item {
             Item::Table(t) => vec![t],
