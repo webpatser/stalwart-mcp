@@ -1,8 +1,8 @@
 [package]
 name = "stalwart-mcp"
-version = "1.3.1-1"
+version = "1.3.1-2"
 edition = "2024"
-rust-version = "1.89"
+rust-version = "1.100"
 license = "AGPL-3.0"
 description = "MCP server for Stalwart Mail Server: privacy-preserving AI access to mail, calendar, and contacts via JMAP"
 repository = "https://github.com/webpatser/stalwart-mcp"
@@ -39,3 +39,16 @@ libc = "0.2"
 [dev-dependencies]
 tempfile = "3"
 tower = { version = "0.5", features = ["util"] }
+
+# Panics stay on unwind: tokio catches a panic in a spawned task (one MCP
+# session) instead of aborting the whole server.
+[profile.release]
+lto = "fat"
+codegen-units = 1
+strip = true
+
+[lints.clippy]
+undocumented_unsafe_blocks = "warn"
+dbg_macro = "warn"
+todo = "warn"
+unimplemented = "warn"

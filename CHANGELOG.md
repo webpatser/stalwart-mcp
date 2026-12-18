@@ -1,9 +1,15 @@
 # Changelog
 
-## [Unreleased]
+## [1.3.1-2] - 2026-12-18
 
 ### Added
 - CI job `integration` runs the integration tests and `scripts/e2e.py --send` against a throwaway Stalwart 1.3.1 started in the job, on every pull request and push to `main`. `scripts/ci-stalwart.sh` starts and bootstraps that server and can be used locally with Docker. The vacation cleanup in `tests/integration_account.rs` and `scripts/e2e.py` now also accepts the server-managed `managed` script that Stalwart 1.2+ creates on the first vacation update.
+
+### Changed
+- Testing documentation moved out of the README into `docs/TESTING.md` (what runs where, how to run it, opt-in variables, gaps, coverage history). The README gains badges and a shorter Development section.
+- Minimum supported Rust version raised from 1.89 to 1.100 (the current stable release). Building from source needs Rust 1.100 or newer; an older compiler stops with a clear error. The edition stays 2024, still the newest stable edition.
+- Release builds use fat LTO, one codegen unit and stripped symbols. The macOS arm64 binary shrinks from 21.6 MiB to 12.2 MiB (about 44% smaller); panics still unwind, so a panic in one MCP session does not abort the server.
+- `Cargo.toml` gains a `[lints.clippy]` section: unsafe blocks must carry a `// SAFETY:` comment, and `dbg!`, `todo!` and `unimplemented!` are flagged.
 
 ## [1.3.1-1] - 2026-12-18
 
