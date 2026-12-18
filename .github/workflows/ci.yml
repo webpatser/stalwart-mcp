@@ -23,3 +23,26 @@ jobs:
       - run: cargo clippy --locked --all-targets -- -D warnings
       - run: cargo fmt --check
       - run: cargo test --locked
+
+  integration:
+    name: Integration (Stalwart 1.3.1)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Build
+        run: cargo build --locked --all-targets
+      - name: Start and bootstrap Stalwart
+        run: scripts/ci-stalwart.sh start >/dev/null
+      - name: Integration tests
+        run: cargo test --locked --no-fail-fast --test integration_account --test integration_mail -- --ignored --test-threads=1
+      - name: End-to-end script
+        run: python3 -I scripts/e2e.py --send --bin target/debug/stalwart-mcp
+      - name: Stalwart log
+        if: failure()
+        run: scripts/ci-stalwart.sh logs | tail -300
+      - name: Stop Stalwart
+        if: always()
+        run: scripts/ci-stalwart.sh stop

@@ -750,9 +750,10 @@ def _vacation_cleanup(s, jm, prior, sieve_before):
     before_ids = {x[0] for x in sieve_before}
     added = [x for x in now_scripts if x[0] not in before_ids]
     for sid, name, active in added:
-        if name == "vacation" and not active:
+        # "vacation" before Stalwart 1.2, the server-managed "managed" since.
+        if name in ("vacation", "managed") and not active:
             out = jm.call(["urn:ietf:params:jmap:sieve"], "SieveScript/set", {"destroy": [sid]})
-            cleanup(f"inactive 'vacation' sieve script {sid}: "
+            cleanup(f"inactive '{name}' sieve script {sid}: "
                     f"destroyed={sid in (out.get('destroyed') or [])}")
         else:
             check("C", "unexpected sieve script", False, f"name={name} active={active}")
