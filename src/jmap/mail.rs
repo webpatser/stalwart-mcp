@@ -166,8 +166,9 @@ pub struct SearchFilters<'a> {
 
 #[derive(Debug, Default)]
 pub struct ComposeEmail<'a> {
-    /// The preferred identity's email; the From header is always the address
-    /// of the identity picked from it (often a login name, matching none).
+    /// Preferred sending identity (email or plain login). An exact
+    /// case-insensitive email match wins; without one, the first identity is
+    /// used only when the account configures no `from`.
     pub from: &'a str,
     pub to: &'a [String],
     pub cc: &'a [String],
@@ -518,8 +519,10 @@ impl JmapClient {
         updated_count(&response)
     }
 
-    /// The identity to send as: the one whose email matches `preferred`, else
-    /// the account's first identity (`Identity/get`).
+    /// The identity to send as, from `Identity/get`. An exact case-insensitive
+    /// email match always wins. When the account configures `from`, a missing
+    /// match fails; otherwise (no configured `from`) it falls back to the
+    /// first identity, matching the legacy behavior.
     async fn sender(&self, preferred: &str) -> Result<Sender, AppError> {
         let mut request = self.client.build();
         request.get_identity();
@@ -527,19 +530,19 @@ impl JmapClient {
             .send_get_identity()
             .await
             .map_err(|e| AppError::JmapRequest(e.to_string()))?;
-        sender_from(identity_response.list(), preferred)
+        sender_from(identity_response.list(), preferred, self.from.is_some())
     }
 
     /// Create a draft in Drafts and return its server id. Its From header is
-    /// the address of the identity `send_email` would use, because
-    /// `compose.from` may be a plain login name.
+    /// the address of the identity `send_email` would use for `compose.from`.
     pub async fn create_draft(&self, compose: &ComposeEmail<'_>) -> Result<String, AppError> {
+        let sender = self.sender(compose.from).await?;
+
         // Find the Drafts mailbox
         let drafts_id = self
             .resolve_special_mailbox("Drafts")
             .await?
             .ok_or_else(|| AppError::NotFound("Drafts mailbox not found".into()))?;
-        let sender = self.sender(compose.from).await?;
 
         let mut request = self.client.build();
         let email = request.set_email().account_id(&self.account_id).create();
@@ -573,18 +576,21 @@ impl JmapClient {
     }
 
     /// Send an email via EmailSubmission and return the server id of the copy
-    /// stored in Sent (no `$draft` keyword). It is sent as the identity whose
-    /// email matches `compose.from`, else the account's first identity, and
-    /// that identity's address becomes the From header. If the submission is
-    /// rejected, the stored copy is destroyed again.
+    /// stored in Sent (no `$draft` keyword). It is sent as the identity
+    /// selected from `compose.from`: an exact case-insensitive match always
+    /// wins; a missing match fails when the account configures `from`, and
+    /// otherwise falls back to the first identity. That identity's address
+    /// becomes the From header. Identity selection happens before any mailbox
+    /// lookup or `Email/set`. If the submission is rejected, the stored copy
+    /// is destroyed again.
     pub async fn send_email(&self, compose: &ComposeEmail<'_>) -> Result<String, AppError> {
+        let sender = self.sender(compose.from).await?;
+
         // Find the Sent mailbox
         let sent_id = self
             .resolve_special_mailbox("Sent")
             .await?
             .ok_or_else(|| AppError::NotFound("Sent mailbox not found".into()))?;
-
-        let sender = self.sender(compose.from).await?;
 
         let mut request = self.client.build();
 
@@ -1057,17 +1063,24 @@ impl SendingIdentity<'_> {
     }
 }
 
-/// The identity whose email matches `preferred` (case-insensitive), else the
-/// first one. `preferred` is often a login name, which matches no identity.
+/// The identity to send as. An exact case-insensitive email match always wins.
+/// When `require_exact` is true (the account configures `from`), no match
+/// returns None. Otherwise (no configured `from`) a missing match falls back
+/// to the first identity, keeping the legacy behavior for email-like and plain
+/// login usernames.
 fn pick_identity<'a>(
     identities: &[SendingIdentity<'a>],
     preferred: &str,
+    require_exact: bool,
 ) -> Option<SendingIdentity<'a>> {
-    identities
+    let exact = identities
         .iter()
-        .find(|i| i.email.eq_ignore_ascii_case(preferred))
-        .or_else(|| identities.first())
-        .copied()
+        .find(|i| i.email.eq_ignore_ascii_case(preferred));
+    if require_exact {
+        exact.copied()
+    } else {
+        exact.or_else(|| identities.first()).copied()
+    }
 }
 
 /// Who a draft or a sent email comes from.
@@ -1078,8 +1091,13 @@ struct Sender {
 }
 
 /// The sender for `preferred` from an `Identity/get` list (see `pick_identity`).
-/// Identities without an id or email are skipped.
-fn sender_from(identities: &[Identity], preferred: &str) -> Result<Sender, AppError> {
+/// `require_exact` is true when the account configures `from`. Identities
+/// without an id or email are skipped.
+fn sender_from(
+    identities: &[Identity],
+    preferred: &str,
+    require_exact: bool,
+) -> Result<Sender, AppError> {
     let identities: Vec<SendingIdentity<'_>> = identities
         .iter()
         .filter_map(|i| {
@@ -1090,7 +1108,7 @@ fn sender_from(identities: &[Identity], preferred: &str) -> Result<Sender, AppEr
             })
         })
         .collect();
-    let identity = pick_identity(&identities, preferred)
+    let identity = pick_identity(&identities, preferred, require_exact)
         .ok_or_else(|| AppError::JmapRequest("No identity found for sending".into()))?;
     Ok(Sender {
         identity_id: identity.id.to_string(),
@@ -1270,12 +1288,42 @@ mod set_response_tests {
     };
 
     #[test]
-    fn identity_matches_the_preferred_address_else_the_first() {
+    fn identity_email_match_is_exact_and_case_insensitive() {
         let ids = [ALICE, SALES];
-        assert_eq!(pick_identity(&ids, "Sales@Example.com"), Some(SALES));
+        assert_eq!(pick_identity(&ids, "Sales@Example.com", true), Some(SALES));
+        assert_eq!(pick_identity(&ids, "ALICE@EXAMPLE.COM", true), Some(ALICE));
+    }
+
+    #[test]
+    fn identity_email_without_match_fails_closed_when_required() {
+        let ids = [ALICE, SALES];
+        assert_eq!(pick_identity(&ids, "missing@example.invalid", true), None);
+        assert_eq!(pick_identity(&ids, "alice", true), None);
+        assert_eq!(pick_identity(&[], "missing@example.invalid", true), None);
+    }
+
+    #[test]
+    fn identity_legacy_email_match_wins_over_first() {
+        let ids = [ALICE, SALES];
+        assert_eq!(pick_identity(&ids, "SALES@example.com", false), Some(SALES));
+    }
+
+    #[test]
+    fn identity_legacy_email_without_match_falls_back_to_first() {
+        let ids = [ALICE, SALES];
+        assert_eq!(
+            pick_identity(&ids, "missing@example.invalid", false),
+            Some(ALICE)
+        );
+        assert_eq!(pick_identity(&[], "missing@example.invalid", false), None);
+    }
+
+    #[test]
+    fn identity_legacy_plain_login_keeps_first_fallback() {
+        let ids = [ALICE, SALES];
         // A plain login name matches no identity: fall back to the first.
-        assert_eq!(pick_identity(&ids, "alice"), Some(ALICE));
-        assert_eq!(pick_identity(&[], "alice"), None);
+        assert_eq!(pick_identity(&ids, "alice", false), Some(ALICE));
+        assert_eq!(pick_identity(&[], "alice", false), None);
     }
 
     #[test]
@@ -1302,22 +1350,28 @@ mod set_response_tests {
         .expect("valid Identity/get list");
         let json = |a: email::EmailAddress| serde_json::to_value(a).expect("serializable");
 
-        // A plain login name: the first identity with an email, never the login.
-        let sender = sender_from(&identities, "alice").expect("sender");
+        // Legacy fallback (no configured from): a plain login name uses first.
+        let sender = sender_from(&identities, "alice", false).expect("sender");
         assert_eq!(sender.identity_id, "i1");
         assert_eq!(
             json(sender.address),
             serde_json::json!({"name": "Alice", "email": "alice@example.com"})
         );
 
-        let sender = sender_from(&identities, "SALES@example.com").expect("sender");
+        let sender = sender_from(&identities, "SALES@example.com", true).expect("sender");
         assert_eq!(sender.identity_id, "i2");
         assert_eq!(
             json(sender.address)["email"],
             serde_json::json!("sales@example.com")
         );
 
-        assert!(sender_from(&[], "alice").is_err());
+        // Legacy fallback also applies to an email-like name with no match.
+        let sender =
+            sender_from(&identities, "missing@example.invalid", false).expect("legacy fallback");
+        assert_eq!(sender.identity_id, "i1");
+        assert!(sender_from(&identities, "missing@example.invalid", true).is_err());
+        assert!(sender_from(&identities, "alice", true).is_err());
+        assert!(sender_from(&[], "alice", false).is_err());
     }
 
     #[test]
@@ -1663,5 +1717,430 @@ mod special_mailbox_tests {
         )
         .expect("valid Email/set response");
         assert!(updated_count(&response).is_err());
+    }
+}
+
+#[cfg(test)]
+mod exact_from_fixture_tests {
+    use super::*;
+    use crate::config::AccountConfig;
+    use crate::jmap::JmapClient;
+    use crate::secret::Secret;
+    use serde_json::{Value, json};
+    use std::io::{BufRead, BufReader, Read, Write};
+    use std::net::{SocketAddr, TcpListener, TcpStream};
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::{Arc, Mutex};
+    use std::thread::{self, JoinHandle};
+    use std::time::Duration;
+
+    const ACCOUNT_ID: &str = "fixture-account";
+    const STATE: &str = "fixture-state";
+
+    /// A loopback-only JMAP stub: serves a session and canned Identity/get,
+    /// Mailbox/get, Email/set and EmailSubmission/set responses, and records
+    /// every method call it receives. No network beyond 127.0.0.1 is used.
+    struct Fixture {
+        url: String,
+        calls: Arc<Mutex<Vec<(String, Value)>>>,
+        stop: Arc<AtomicBool>,
+        handle: Option<JoinHandle<()>>,
+    }
+
+    impl Fixture {
+        fn start(username: &str, identities: Value) -> Self {
+            let listener = TcpListener::bind("127.0.0.1:0").expect("bind fixture");
+            listener.set_nonblocking(true).expect("nonblocking fixture");
+            let addr = listener.local_addr().expect("fixture addr");
+            let calls = Arc::new(Mutex::new(Vec::new()));
+            let stop = Arc::new(AtomicBool::new(false));
+
+            let username = username.to_string();
+            let thread_calls = Arc::clone(&calls);
+            let thread_stop = Arc::clone(&stop);
+            let handle = thread::spawn(move || {
+                while !thread_stop.load(Ordering::Relaxed) {
+                    match listener.accept() {
+                        Ok((stream, _)) => {
+                            if let Err(error) =
+                                serve_fixture(stream, addr, &username, &identities, &thread_calls)
+                            {
+                                eprintln!("JMAP fixture request failed: {error}");
+                            }
+                        }
+                        Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                            thread::sleep(Duration::from_millis(2));
+                        }
+                        Err(_) => break,
+                    }
+                }
+            });
+
+            Self {
+                url: format!("http://{addr}"),
+                calls,
+                stop,
+                handle: Some(handle),
+            }
+        }
+
+        fn calls(&self, method: &str) -> Vec<Value> {
+            self.calls
+                .lock()
+                .expect("fixture calls lock")
+                .iter()
+                .filter(|(name, _)| name == method)
+                .map(|(_, args)| args.clone())
+                .collect()
+        }
+    }
+
+    impl Drop for Fixture {
+        fn drop(&mut self) {
+            self.stop.store(true, Ordering::Relaxed);
+            if let Some(handle) = self.handle.take() {
+                let _ = handle.join();
+            }
+        }
+    }
+
+    fn serve_fixture(
+        stream: TcpStream,
+        addr: SocketAddr,
+        username: &str,
+        identities: &Value,
+        calls: &Arc<Mutex<Vec<(String, Value)>>>,
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        stream.set_read_timeout(Some(Duration::from_secs(5)))?;
+        let mut reader = BufReader::new(&stream);
+        let mut request_line = String::new();
+        reader.read_line(&mut request_line)?;
+        let mut request_parts = request_line.split_whitespace();
+        let method = request_parts.next().unwrap_or_default();
+        let path = request_parts.next().unwrap_or_default();
+
+        let mut content_length = 0;
+        loop {
+            let mut line = String::new();
+            reader.read_line(&mut line)?;
+            if line == "\r\n" || line == "\n" || line.is_empty() {
+                break;
+            }
+            if let Some((name, value)) = line.split_once(':')
+                && name.eq_ignore_ascii_case("content-length")
+            {
+                content_length = value.trim().parse()?;
+            }
+        }
+        let mut body = vec![0u8; content_length];
+        reader.read_exact(&mut body)?;
+
+        let (status, reason, response) = match (method, path) {
+            ("GET", "/.well-known/jmap") => (200, "OK", session_json(addr, username)),
+            ("POST", "/api") => {
+                let request: Value = serde_json::from_slice(&body)?;
+                (200, "OK", jmap_response(&request, identities, calls)?)
+            }
+            _ => (
+                404,
+                "Not Found",
+                json!({"error": "fixture route not found"}).to_string(),
+            ),
+        };
+        write_http(&stream, status, reason, &response)?;
+        Ok(())
+    }
+
+    fn jmap_response(
+        request: &Value,
+        identities: &Value,
+        calls: &Arc<Mutex<Vec<(String, Value)>>>,
+    ) -> Result<String, Box<dyn std::error::Error>> {
+        let method_calls = request["methodCalls"]
+            .as_array()
+            .ok_or("JMAP request has no methodCalls")?;
+        let mut method_responses = Vec::new();
+        for call in method_calls {
+            let method = call[0].as_str().ok_or("method call has no method name")?;
+            let args = call[1].clone();
+            let call_id = call[2].as_str().unwrap_or_default().to_string();
+            calls
+                .lock()
+                .expect("fixture calls lock")
+                .push((method.to_string(), args.clone()));
+
+            let result = match method {
+                "Identity/get" => json!({
+                    "accountId": ACCOUNT_ID,
+                    "state": STATE,
+                    "list": identities,
+                    "notFound": []
+                }),
+                "Mailbox/get" => json!({
+                    "accountId": ACCOUNT_ID,
+                    "state": STATE,
+                    "list": [
+                        {"id": "mailbox-sent", "name": "Sent", "role": "sent",
+                            "totalEmails": 0, "unreadEmails": 0, "parentId": null},
+                        {"id": "mailbox-drafts", "name": "Drafts", "role": "drafts",
+                            "totalEmails": 0, "unreadEmails": 0, "parentId": null}
+                    ],
+                    "notFound": []
+                }),
+                "Email/set" => created_response(
+                    json!({
+                        "id": "fixture-email-1",
+                        "blobId": "fixture-blob-1",
+                        "threadId": "fixture-thread-1",
+                        "size": 1
+                    }),
+                    &args,
+                ),
+                "EmailSubmission/set" => {
+                    created_response(json!({"id": "fixture-submission-1"}), &args)
+                }
+                other => {
+                    method_responses.push(json!([
+                        "error",
+                        {"type": "unknownMethod",
+                            "description": format!("fixture does not implement {other}")},
+                        call_id
+                    ]));
+                    continue;
+                }
+            };
+            method_responses.push(json!([method, result, call_id]));
+        }
+        Ok(json!({
+            "sessionState": STATE,
+            "methodResponses": method_responses
+        })
+        .to_string())
+    }
+
+    fn created_response(object: Value, args: &Value) -> Value {
+        let create_id = args["create"]
+            .as_object()
+            .and_then(|create| create.keys().next())
+            .cloned()
+            .unwrap_or_else(|| "c0".into());
+        let mut created = serde_json::Map::new();
+        created.insert(create_id, object);
+        json!({
+            "accountId": ACCOUNT_ID,
+            "newState": STATE,
+            "created": created
+        })
+    }
+
+    fn session_json(addr: SocketAddr, username: &str) -> String {
+        let base = format!("http://{addr}");
+        json!({
+            "capabilities": {},
+            "accounts": {
+                "fixture-account": {
+                    "name": "Fixture",
+                    "isPersonal": true,
+                    "isReadOnly": false,
+                    "accountCapabilities": {}
+                }
+            },
+            "primaryAccounts": {"urn:ietf:params:jmap:core": "fixture-account"},
+            "username": username,
+            "apiUrl": format!("{base}/api"),
+            "downloadUrl": format!("{base}/download/{{accountId}}/{{blobId}}/{{name}}?type={{type}}"),
+            "uploadUrl": format!("{base}/upload/{{accountId}}/"),
+            "eventSourceUrl": format!("{base}/events?types={{types}}&closeafter={{closeafter}}&ping={{ping}}"),
+            "state": STATE
+        })
+        .to_string()
+    }
+
+    fn write_http(
+        mut stream: &TcpStream,
+        status: u16,
+        reason: &str,
+        body: &str,
+    ) -> std::io::Result<()> {
+        write!(
+            stream,
+            "HTTP/1.1 {status} {reason}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        )?;
+        stream.flush()
+    }
+
+    fn fixture_config(url: &str, username: &str, from: Option<&str>) -> AccountConfig {
+        AccountConfig {
+            name: "fixture".into(),
+            url: url.into(),
+            username: username.into(),
+            from: from.map(str::to_string),
+            password_env: None,
+            password_command: None,
+        }
+    }
+
+    async fn connect_fixture(config: &AccountConfig) -> JmapClient {
+        let password = Secret::new("fixture-password".into());
+        JmapClient::connect_with_password(config, &password)
+            .await
+            .expect("connect to local fixture")
+    }
+
+    fn fixture_recipients() -> Vec<String> {
+        vec!["destinatario@example.invalid".into()]
+    }
+
+    async fn send_via_fixture(client: &JmapClient) -> Result<String, AppError> {
+        let to = fixture_recipients();
+        let preferred = client.preferred_sender();
+        client
+            .send_email(&ComposeEmail {
+                from: preferred,
+                to: &to,
+                subject: "Synthetic fixture test",
+                body: "Local fixture only; never sent.",
+                ..Default::default()
+            })
+            .await
+    }
+
+    fn assert_single_sent_identity(
+        fixture: &Fixture,
+        expected_from: &str,
+        expected_identity_id: &str,
+    ) {
+        let email_sets = fixture.calls("Email/set");
+        assert_eq!(email_sets.len(), 1, "one Email/set expected");
+        let created_email = email_sets[0]["create"]
+            .as_object()
+            .expect("Email/set create")
+            .values()
+            .next()
+            .expect("created email args");
+        assert_eq!(
+            created_email["from"][0]["email"],
+            json!(expected_from),
+            "From header"
+        );
+
+        let submissions = fixture.calls("EmailSubmission/set");
+        assert_eq!(submissions.len(), 1, "one EmailSubmission/set expected");
+        let created_submission = submissions[0]["create"]
+            .as_object()
+            .expect("EmailSubmission/set create")
+            .values()
+            .next()
+            .expect("created submission args");
+        assert_eq!(
+            created_submission["identityId"],
+            json!(expected_identity_id),
+            "submission identityId"
+        );
+    }
+
+    #[tokio::test]
+    async fn configured_from_sends_with_the_exact_identity() {
+        let fixture = Fixture::start(
+            "primary@example.invalid",
+            json!([
+                {"id": "identity-primary", "name": "Primary", "email": "primary@example.invalid"},
+                {"id": "identity-alias", "name": "Alias", "email": "alias@example.invalid"}
+            ]),
+        );
+        let config = fixture_config(
+            &fixture.url,
+            "primary@example.invalid",
+            Some("alias@example.invalid"),
+        );
+        let client = connect_fixture(&config).await;
+        assert_eq!(client.preferred_sender(), "alias@example.invalid");
+
+        let id = send_via_fixture(&client).await.expect("send via fixture");
+        assert_eq!(id, "fixture-email-1");
+        assert_single_sent_identity(&fixture, "alias@example.invalid", "identity-alias");
+    }
+
+    #[tokio::test]
+    async fn configured_from_without_matching_identity_fails_before_sets() {
+        let fixture = Fixture::start(
+            "primary@example.invalid",
+            json!([
+                {"id": "identity-primary", "name": "Primary", "email": "primary@example.invalid"}
+            ]),
+        );
+        let config = fixture_config(
+            &fixture.url,
+            "primary@example.invalid",
+            Some("alias@example.invalid"),
+        );
+        let client = connect_fixture(&config).await;
+
+        let result = send_via_fixture(&client).await;
+        assert!(result.is_err(), "missing identity must fail: {result:?}");
+        assert_eq!(fixture.calls("Email/set").len(), 0, "no Email/set allowed");
+        assert_eq!(
+            fixture.calls("EmailSubmission/set").len(),
+            0,
+            "no EmailSubmission/set allowed"
+        );
+    }
+
+    #[tokio::test]
+    async fn unconfigured_from_chooses_matching_username_email_not_first() {
+        let fixture = Fixture::start(
+            "primary@example.invalid",
+            json!([
+                {"id": "identity-alias", "name": "Alias", "email": "alias@example.invalid"},
+                {"id": "identity-primary", "name": "Primary", "email": "primary@example.invalid"}
+            ]),
+        );
+        let config = fixture_config(&fixture.url, "primary@example.invalid", None);
+        let client = connect_fixture(&config).await;
+        assert_eq!(client.preferred_sender(), "primary@example.invalid");
+
+        let id = send_via_fixture(&client).await.expect("send via fixture");
+        assert_eq!(id, "fixture-email-1");
+        assert_single_sent_identity(&fixture, "primary@example.invalid", "identity-primary");
+    }
+
+    #[tokio::test]
+    async fn unconfigured_from_falls_back_to_first_for_missing_email_username() {
+        let fixture = Fixture::start(
+            "legacy@example.invalid",
+            json!([
+                {"id": "identity-primary", "name": "Primary", "email": "primary@example.invalid"}
+            ]),
+        );
+        let config = fixture_config(&fixture.url, "legacy@example.invalid", None);
+        let client = connect_fixture(&config).await;
+        assert_eq!(client.preferred_sender(), "legacy@example.invalid");
+
+        let id = send_via_fixture(&client)
+            .await
+            .expect("legacy fallback send");
+        assert_eq!(id, "fixture-email-1");
+        assert_single_sent_identity(&fixture, "primary@example.invalid", "identity-primary");
+    }
+
+    #[tokio::test]
+    async fn unconfigured_from_falls_back_to_first_for_plain_login() {
+        let fixture = Fixture::start(
+            "alice",
+            json!([
+                {"id": "identity-alias", "name": "Alias", "email": "alias@example.invalid"},
+                {"id": "identity-primary", "name": "Primary", "email": "primary@example.invalid"}
+            ]),
+        );
+        let config = fixture_config(&fixture.url, "alice", None);
+        let client = connect_fixture(&config).await;
+        assert_eq!(client.preferred_sender(), "alice");
+
+        let id = send_via_fixture(&client)
+            .await
+            .expect("plain login fallback send");
+        assert_eq!(id, "fixture-email-1");
+        assert_single_sent_identity(&fixture, "alias@example.invalid", "identity-alias");
     }
 }

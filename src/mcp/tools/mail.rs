@@ -526,7 +526,7 @@ impl StalwartMcp {
             .get(args.account.as_deref())
             .map_err(ErrorData::from)?;
 
-        let from = client.username().to_string();
+        let from = client.preferred_sender().to_string();
 
         // Get threading headers if replying
         let (in_reply_to, references) = if let Some(ref reply_id) = args.reply_to_id {
@@ -583,7 +583,7 @@ impl StalwartMcp {
             .get(args.account.as_deref())
             .map_err(ErrorData::from)?;
 
-        let from = client.username().to_string();
+        let from = client.preferred_sender().to_string();
 
         let (in_reply_to, references) = if let Some(ref reply_id) = args.reply_to_id {
             let msg_id = client

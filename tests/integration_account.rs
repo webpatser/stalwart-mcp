@@ -37,6 +37,7 @@ fn test_config() -> Option<AccountConfig> {
         name: "test".to_string(),
         url,
         username,
+        from: None,
         password_env: Some("STALWART_PASSWORD".to_string()),
         password_command: None,
     })

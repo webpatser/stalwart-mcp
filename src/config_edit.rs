@@ -880,6 +880,37 @@ mod tests {
     }
 
     #[test]
+    fn updating_an_account_keeps_its_from_identity() {
+        let original = "[[accounts]]\n\
+            name = \"a\"\n\
+            url = \"https://mail.example.com\"\n\
+            username = \"primary@example.invalid\"\n\
+            from = \"alias@example.invalid\"\n";
+        let (_dir, path) = existing(original);
+        let mut doc = ConfigDocument::load_or_new(&path).expect("load");
+        doc.update_account(
+            "a",
+            &AccountUpdate {
+                username: Some("new@example.com".into()),
+                ..Default::default()
+            },
+        )
+        .expect("update");
+        doc.save().expect("save");
+
+        let written = fs::read_to_string(&path).expect("read");
+        assert!(
+            written.contains("from = \"alias@example.invalid\""),
+            "{written}"
+        );
+        let config = AppConfig::load(Some(&path)).expect("load");
+        assert_eq!(
+            config.accounts[0].from.as_deref(),
+            Some("alias@example.invalid")
+        );
+    }
+
+    #[test]
     fn removing_the_default_moves_it_then_clears_it() {
         let (_dir, path) = existing(&format!("{HEAD}{TAIL}"));
         let mut doc = ConfigDocument::load_or_new(&path).expect("load");
