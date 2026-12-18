@@ -5,5 +5,6 @@
 .mcp.json
 .DS_Store
 __pycache__/
-docs/
+docs/*
+!docs/TESTING.md
 CLAUDE.md

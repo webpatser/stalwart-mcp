@@ -1,5 +1,7 @@
 # stalwart-mcp
 
+[![CI](https://github.com/webpatser/stalwart-mcp/actions/workflows/ci.yml/badge.svg)](https://github.com/webpatser/stalwart-mcp/actions/workflows/ci.yml) [![Release](https://img.shields.io/github/v/release/webpatser/stalwart-mcp)](https://github.com/webpatser/stalwart-mcp/releases/latest) [![License: AGPL-3.0](https://img.shields.io/badge/license-AGPL--3.0-blue)](LICENSE) [![Rust 1.100+](https://img.shields.io/badge/rust-1.100%2B-orange)](#requirements) [![Tested against Stalwart 1.3.1](https://img.shields.io/badge/tested%20against-Stalwart%201.3.1-informational)](docs/TESTING.md)
+
 A Rust-based [MCP](https://modelcontextprotocol.io/) server for [Stalwart Mail Server](https://stalw.art/). It lets AI assistants access mail via JMAP while keeping your data under your own jurisdiction.
 
 ## Why
@@ -80,15 +82,17 @@ Every tool takes an optional `account` argument; omit it for the default account
 
 ## Requirements
 
-- [Rust](https://rustup.rs/) 1.89+, only to build from source
+- [Rust](https://rustup.rs/) 1.100 or newer, only to build from source
 - A running [Stalwart Mail Server](https://stalw.art/) with JMAP enabled
 - Stalwart 1.1+ for `spam_train` and the masked email tools; Stalwart 1.2+ for the sender list and training sample tools and the `managed` script handling. This release is tested against 1.3.1.
+
+Every change is tested in CI against Stalwart 1.3.1 (unit, integration and end-to-end tests); see [docs/TESTING.md](docs/TESTING.md).
 
 ## Versioning
 
 Releases are numbered `<stalwart version>-<mcp revision>`. The first three numbers are the Stalwart Mail Server release the build was tested against; the number after the hyphen counts MCP-only releases on that Stalwart version. For example, `1.0.3-2` follows `1.0.3-1` on the same Stalwart, and `1.0.4-1` follows when Stalwart's API changes in 1.0.4. (Cargo requires three-part semver, hence `1.0.3-1` rather than `1.0.3.1`.) Releases before `1.0.3-1` (0.1.x, 0.2.0) keep their old numbers.
 
-Git tags follow the same scheme with a `v` prefix, `v<stalwart version>-<n>`; this release is `v1.3.1-1`.
+Git tags follow the same scheme with a `v` prefix, `v<stalwart version>-<n>`; this release is `v1.3.1-2`.
 
 To pick a build for your server, take the newest tag whose first three numbers are at or below your Stalwart version.
 
@@ -105,22 +109,9 @@ To pick a build for your server, take the newest tag whose first three numbers a
 | `1.3.0-1`    | 1.3.0    |
 | `1.3.0-2`    | 1.3.0    |
 | `1.3.1-1`    | 1.3.1    |
+| `1.3.1-2`    | 1.3.1    |
 
-Test coverage for `1.3.1-1`: the unit tests pass (284), and CI and the release build pass on macOS, Linux and Windows; the integration tests and `scripts/e2e.py` were not run; the only live check is read-only `mail_list_folders` against Stalwart 1.3.1.
-
-Test coverage for `1.3.0-2`: the unit tests pass; the fixes new in this release have not been run against a live server.
-
-Test coverage for `1.3.0-1`: read-only calls run live with the `1.2.4-2` binary against Stalwart 1.3.0 (`mail_list_folders`, `mail_list_recent`, `mail_search`, `mail_get` with `spam_headers` (on a message received before the upgrade), `spam_samples_list`, `spam_sender_list`, `sieve_list` with `isManaged`, `identity_list`, `quota_get` (empty list) and `mail_vacation_get`). Write calls, the integration tests and `scripts/e2e.py` have not been run against 1.3.0; the object-specific upstream handlers are unchanged from 1.2.4, and the changes in the shared registry code do not affect the calls this package makes (from source comparison, not a live test).
-
-Test coverage for `1.2.4-1`, run live against Stalwart 1.2.4: `mail_get` spam headers, `spam_samples_list`, `spam_sender_add` and `spam_sender_list`, the `sieve_list` managed flag, and folder lookup by name and role. `spam_sender_remove`, `spam_samples_destroy` and sieve activation have not been run live.
-
-Test coverage for `1.0.3-1`: the HTTP transport, auth and the Sent/Drafts mailbox lookup were tested against a live Stalwart 1.0.3.
-
-Test coverage for `1.1.1-1`, run live against Stalwart 1.1.1 (`tests/integration_mail.rs` and `tests/integration_account.rs`): connect and session capabilities; mailbox listing and role lookup; recent listing, search, full message, raw blob and Message-ID reads; the draft lifecycle (create, search, read/unread, both `mail_bulk_delete` modes: bulk move to Trash, then permanent delete); masked email list, create, disable and destroy; vacation response get, set (disabled only) and restore; `Quota/get` (on an account without a disk quota, so an empty list) and `Identity/get`; `mail_send` (`Email/set` plus `EmailSubmission/set`, one real message, with the fixes from `1.1.1-2`).
-
-Test coverage for `1.1.1-2`: every tool except `spam_train` and `mail_bulk_junk` has now been run live against Stalwart 1.1.1, including `mail_send` and a draft whose From is the identity's address. Paths not exercised live: an enabled vacation response and the masked address quota error.
-
-Test coverage for `1.1.1-4`, run live against Stalwart 1.1.1, once each: `mail_bulk_junk`'s JMAP path (`test_bulk_junk`) passed: a draft was moved into Junk with `$junk` and back to Drafts, the server stored one training sample per move, and the test destroyed both, the draft, and confirmed the sample count was back to its prior value. `spam_train` (`test_spam_training`) reached the server with the corrected `x:SpamTrainingSample/set` call, which Stalwart refused with `forbidden` ("You are not authorized to create objects of this type") for a plain user account; nothing was created and the draft was removed. A successful `spam_train` has not been run live: it needs an account with the permission to create spam training samples, and the clearer error for this refusal was added after the run and is covered by unit tests only. Sieve activation (`sieve_put` with `activate: true`) has never been run live: the live tests store scripts inactive only and never activate one.
+Per-release test coverage is in [docs/TESTING.md](docs/TESTING.md#coverage-history).
 
 ## Installation
 
@@ -139,7 +130,7 @@ The [latest release](https://github.com/webpatser/stalwart-mcp/releases/latest) 
 Download the archive for your platform and `SHA256SUMS`, here for Apple Silicon:
 
 ```bash
-VERSION=1.3.1-1
+VERSION=1.3.1-2
 TARGET=aarch64-apple-darwin
 BASE="https://github.com/webpatser/stalwart-mcp/releases/download/v$VERSION"
 curl -fLO "$BASE/stalwart-mcp-$VERSION-$TARGET.tar.gz"
@@ -534,62 +525,22 @@ The `account` commands need no existing config: `account add` creates the file (
 ```bash
 cargo build --locked                    # Build
 cargo build --locked --release          # Release build
-cargo test --locked                     # Run tests
+cargo test --locked                     # Run unit tests
 cargo clippy --locked --all-targets     # Lint
-cargo fmt                      # Format
+cargo fmt                               # Format
 ```
 
-### Integration tests
+### Tests
 
-```bash
-export STALWART_TEST_URL="https://mail.example.com"
-export STALWART_TEST_USER="user@example.com"
-export STALWART_PASSWORD="your-password"
-cargo test --locked -- --ignored --test-threads=1
-```
-
-The account tests (`tests/integration_account.rs`) write to the account and restore it: they create, disable and destroy one masked address, and set a disabled vacation response before putting the prior one back. They skip the vacation write when an auto-reply is active.
-
-`test_spam_training` and `test_bulk_junk` only run with `STALWART_TEST_SPAM_TRAIN=1`, because they feed the account's spam classifier. Each creates its own draft: the first trains it once through `x:SpamTrainingSample/set`, the second moves it into Junk and back through the `mail_bulk_junk` path (Stalwart stores a training sample on each of those moves). Both then destroy exactly the samples they caused and the draft, and check the sample count is back. Destroying a sample does not undo training the classifier has already done from it.
-
-The send test (`test_send_email` in `tests/integration_mail.rs`) sends one real plain-text message per run and is skipped unless `STALWART_TEST_SEND_TO` names the recipient; it checks that the copy lands in Sent without `$draft` and with the identity's address as From, then removes that copy. Keep the address in your environment, never in the repo:
-
-```bash
-export STALWART_TEST_SEND_TO="someone-who-agreed@example.com"
-cargo test --locked --test integration_mail test_send_email -- --ignored --nocapture
-```
-
-### Running the integration tests against a throwaway server
-
-CI runs the integration tests and `scripts/e2e.py --send` against a fresh Stalwart 1.3.1 in Docker on every pull request and push to `main`. `scripts/ci-stalwart.sh` does the setup and works the same locally with Docker: it starts the pinned `stalwartlabs/stalwart` image on `http://127.0.0.1:8080` (override with `STALWART_PORT`), completes the bootstrap, creates the domain `example.org` with the users `test@example.org` and `inbox@example.org` (random passwords), seeds one message in the test Inbox and prints the `STALWART_TEST_*` variables. The send test delivers to `inbox@example.org` on the same server; nothing leaves the container.
+Every pull request and push to `main` runs the unit, integration and end-to-end tests in CI against a throwaway Stalwart 1.3.1. To run the integration suite locally (needs Docker; the `eval` form exports the `STALWART_TEST_*` variables):
 
 ```bash
 eval "$(scripts/ci-stalwart.sh start)"
 cargo test --locked --no-fail-fast --test integration_account --test integration_mail -- --ignored --test-threads=1
-cargo build --locked && python3 -I scripts/e2e.py --send --bin target/debug/stalwart-mcp
-scripts/ci-stalwart.sh logs   # server log
-scripts/ci-stalwart.sh stop   # remove the container and its data
+scripts/ci-stalwart.sh stop
 ```
 
-### End-to-end script
-
-`scripts/e2e.py` drives an installed `stalwart-mcp` binary as an MCP client, over stdio and streamable HTTP, against a live Stalwart. It needs only the Python 3 standard library.
-
-```bash
-cargo install --path . --locked
-export STALWART_TEST_URL="https://mail.example.com"
-export STALWART_TEST_USER="user@example.com"
-export STALWART_PASSWORD="your-password"
-python3 -I scripts/e2e.py
-```
-
-During the run a secret-less instance listens on a loopback port with access to the test mailbox, so run it only on a single-user machine.
-
-It covers the initialize handshake and version, tools, prompts and resources; every read tool; the draft lifecycle (flags, move, bulk read, both `mail_bulk_delete` modes); masked email create, disable and destroy; a disabled vacation response with restore; capability gates; and over HTTP: JWT required, tampered token and foreign Host refused, a read-only token refused on `mail_draft`, an account-restricted token refused another account, a forwarded request refused without a secret, and a body over 2 MB answered with 413.
-
-It works on what it creates and removes it: its draft, its masked address, the disabled vacation response (restored to the prior one) and the inactive Sieve script that write leaves behind, then checks that nothing is left and prints a `CLEANUP` line per item. It skips the vacation write when an auto-reply is active and never trains the spam filter. Config files and logs go to a private temporary directory that is deleted at the end. Output never contains the credentials, and email local parts are redacted.
-
-By default it sends no mail. `--send` sends one plain-text message to `STALWART_TEST_SEND_TO` and leaves its Sent copy in place. Other options: `--bin` (binary path, default `~/.cargo/bin/stalwart-mcp`), `--port` (HTTP test port, default 38766), `--keep-logs`.
+See [docs/TESTING.md](docs/TESTING.md) for the end-to-end script, the opt-in variables, what is not covered and the coverage history.
 
 ## Architecture
 
