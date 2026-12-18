@@ -82,13 +82,13 @@ Every tool takes an optional `account` argument; omit it for the default account
 
 - [Rust](https://rustup.rs/) 1.89+, only to build from source
 - A running [Stalwart Mail Server](https://stalw.art/) with JMAP enabled
-- Stalwart 1.1+ for `spam_train` and the masked email tools; Stalwart 1.2+ for the sender list and training sample tools and the `managed` script handling. This release is tested against 1.3.0.
+- Stalwart 1.1+ for `spam_train` and the masked email tools; Stalwart 1.2+ for the sender list and training sample tools and the `managed` script handling. This release is tested against 1.3.1.
 
 ## Versioning
 
 Releases are numbered `<stalwart version>-<mcp revision>`. The first three numbers are the Stalwart Mail Server release the build was tested against; the number after the hyphen counts MCP-only releases on that Stalwart version. For example, `1.0.3-2` follows `1.0.3-1` on the same Stalwart, and `1.0.4-1` follows when Stalwart's API changes in 1.0.4. (Cargo requires three-part semver, hence `1.0.3-1` rather than `1.0.3.1`.) Releases before `1.0.3-1` (0.1.x, 0.2.0) keep their old numbers.
 
-Git tags follow the same scheme with a `v` prefix, `v<stalwart version>-<n>`; this release is `v1.3.0-2`.
+Git tags follow the same scheme with a `v` prefix, `v<stalwart version>-<n>`; this release is `v1.3.1-1`.
 
 To pick a build for your server, take the newest tag whose first three numbers are at or below your Stalwart version.
 
@@ -104,6 +104,9 @@ To pick a build for your server, take the newest tag whose first three numbers a
 | `1.2.4-2`    | 1.2.4    |
 | `1.3.0-1`    | 1.3.0    |
 | `1.3.0-2`    | 1.3.0    |
+| `1.3.1-1`    | 1.3.1    |
+
+Test coverage for `1.3.1-1`: unit tests pass; the integration tests and `scripts/e2e.py` were not run; read-only `mail_list_folders` verified live against Stalwart 1.3.1 with the 1.3.0-2 binary.
 
 Test coverage for `1.3.0-2`: the unit tests pass; the fixes new in this release have not been run against a live server.
 
@@ -136,7 +139,7 @@ The [latest release](https://github.com/webpatser/stalwart-mcp/releases/latest) 
 Download the archive for your platform and `SHA256SUMS`, here for Apple Silicon:
 
 ```bash
-VERSION=1.3.0-2
+VERSION=1.3.1-1
 TARGET=aarch64-apple-darwin
 BASE="https://github.com/webpatser/stalwart-mcp/releases/download/v$VERSION"
 curl -fLO "$BASE/stalwart-mcp-$VERSION-$TARGET.tar.gz"

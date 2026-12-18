@@ -1,5 +1,17 @@
 # Changelog
 
+## [1.3.1-1] - 2026-12-18
+
+Targets Stalwart 1.3.1. No API changes were needed for 1.3.1 and no tools were added or removed. This release refreshes every dependency to its latest version and bumps the GitHub Actions. Unit tests pass; the integration tests and `scripts/e2e.py` were not run; read-only `mail_list_folders` verified live against Stalwart 1.3.1 with the 1.3.0-2 binary.
+
+### Changed
+- The `sieve_put` and `sieve_validate` descriptions now note that Stalwart 1.3.1+ refuses `:regex` patterns with look-around, back-references or atomic groups, so plain regexes should be used.
+
+### Dependencies
+- All direct dependencies are on their latest releases. Major bumps: `toml_edit` 0.22 to 0.25 (table positions are now `isize`; the comment- and format-preserving config editing behaves as before). Other updates: `rmcp` 3.11 to 3.16, `rand` 0.10.4 to 0.10.5.
+- Lockfile refresh: `cc` 1.15.0, `hyper-rustls` 0.27.11, `jobserver` 0.1.36, `rustc-hash` 2.1.5.
+- CI: `actions/checkout` v5 to v7. The release workflow's pinned actions were already on their latest releases.
+
 ## [1.3.0-2] - 2026-12-15
 
 Security fixes and a dependency refresh on Stalwart 1.3.0. No tools were added or removed; `spam_samples_destroy`, `mail_move` and `mail_get` change behaviour as described below. The fixes are covered by unit tests and have not been run against a live server.

@@ -174,7 +174,7 @@ impl StalwartMcp {
     }
 
     #[tool(
-        description = "Check a Sieve script with the mail server's compiler without storing it. Returns {valid, error}; error is the server's message when the script does not compile."
+        description = "Check a Sieve script with the mail server's compiler without storing it. Returns {valid, error}; error is the server's message when the script does not compile. Stalwart 1.3.1+ refuses :regex patterns with look-around, back-references or atomic groups, so use plain regexes."
     )]
     pub async fn sieve_validate(
         &self,
@@ -196,7 +196,7 @@ impl StalwartMcp {
     }
 
     #[tool(
-        description = "Create a Sieve filter script, or replace the source of an existing one by 'id'. A wrong script can silently discard, reject or redirect incoming mail, so only do this when the user explicitly asks, show them the script first, and call sieve_list to see the active script. The script is always validated by the server first and refused if it does not compile. It is stored inactive unless 'activate' is true; activating it replaces the currently active script. Replacing by 'id' is refused for an unknown id, for the read-only 'managed' script (use mail_vacation_set or spam_sender_add) and for the server-managed 'vacation' script (use mail_vacation_set); the names 'managed' and 'vacation' are reserved; replacing the currently active script changes live filtering immediately and is refused unless 'activate' is true. Returns the stored script. Requires 'sieve' capability enabled in config."
+        description = "Create a Sieve filter script, or replace the source of an existing one by 'id'. A wrong script can silently discard, reject or redirect incoming mail, so only do this when the user explicitly asks, show them the script first, and call sieve_list to see the active script. The script is always validated by the server first and refused if it does not compile. Stalwart 1.3.1+ refuses :regex patterns with look-around, back-references or atomic groups, so use plain regexes. It is stored inactive unless 'activate' is true; activating it replaces the currently active script. Replacing by 'id' is refused for an unknown id, for the read-only 'managed' script (use mail_vacation_set or spam_sender_add) and for the server-managed 'vacation' script (use mail_vacation_set); the names 'managed' and 'vacation' are reserved; replacing the currently active script changes live filtering immediately and is refused unless 'activate' is true. Returns the stored script. Requires 'sieve' capability enabled in config."
     )]
     pub async fn sieve_put(
         &self,
