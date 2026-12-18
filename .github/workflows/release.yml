@@ -92,6 +92,10 @@ jobs:
       # Link the C runtime statically, so the .exe does not need the Visual C++
       # runtime. Cargo reads this variable for the Windows target only.
       CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS: "-C target-feature=+crt-static"
+      # Oldest macOS the binaries support, for both Apple targets (the aarch64
+      # default; x86_64 would default to 10.12). Big Sur is also the oldest macOS
+      # Homebrew supports, so the cask needs no minimum. Ignored elsewhere.
+      MACOSX_DEPLOYMENT_TARGET: "11.0"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -114,6 +118,110 @@ jobs:
             echo "::error::Expected stalwart-mcp $VERSION"
             exit 1
           fi
+      # Developer ID signing and notarization of the macOS binaries. A tag push
+      # requires the signing secrets; a manual run without them builds unsigned.
+      - name: Check the signing secrets
+        id: signing
+        if: runner.os == 'macOS'
+        env:
+          APPLE_CERT_P12_BASE64: ${{ secrets.APPLE_CERT_P12_BASE64 }}
+          APPLE_CERT_PASSWORD: ${{ secrets.APPLE_CERT_PASSWORD }}
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          APPLE_API_KEY_P8_BASE64: ${{ secrets.APPLE_API_KEY_P8_BASE64 }}
+          APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
+          APPLE_API_ISSUER_ID: ${{ secrets.APPLE_API_ISSUER_ID }}
+        run: |
+          missing=()
+          for name in APPLE_CERT_P12_BASE64 APPLE_CERT_PASSWORD APPLE_SIGNING_IDENTITY \
+            APPLE_API_KEY_P8_BASE64 APPLE_API_KEY_ID APPLE_API_ISSUER_ID; do
+            [[ -n ${!name} ]] || missing+=("$name")
+          done
+          if [[ ${#missing[@]} -eq 0 ]]; then
+            echo "sign=true" >> "$GITHUB_OUTPUT"
+          elif [[ $GITHUB_EVENT_NAME == push ]]; then
+            echo "::error::Missing signing secrets: ${missing[*]}"
+            exit 1
+          else
+            echo "::notice::Missing signing secrets (${missing[*]}); the macOS binary stays unsigned"
+            echo "sign=false" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Import the signing certificate into a temporary keychain
+        if: steps.signing.outputs.sign == 'true'
+        env:
+          APPLE_CERT_P12_BASE64: ${{ secrets.APPLE_CERT_P12_BASE64 }}
+          APPLE_CERT_PASSWORD: ${{ secrets.APPLE_CERT_PASSWORD }}
+        run: |
+          keychain="$RUNNER_TEMP/signing.keychain-db"
+          p12="$RUNNER_TEMP/signing.p12"
+          trap 'rm -f "$p12"' EXIT
+          keychain_password=$(openssl rand -hex 32)
+          echo "::add-mask::$keychain_password"
+          umask 077
+          printf '%s' "$APPLE_CERT_P12_BASE64" | base64 --decode > "$p12"
+          security create-keychain -p "$keychain_password" "$keychain"
+          security set-keychain-settings -lut 3600 "$keychain"
+          security unlock-keychain -p "$keychain_password" "$keychain"
+          security import "$p12" -k "$keychain" -f pkcs12 -P "$APPLE_CERT_PASSWORD" -T /usr/bin/codesign
+          security set-key-partition-list -S apple-tool:,apple: -s -k "$keychain_password" "$keychain" > /dev/null
+          # Put the keychain in the search list, so codesign finds the identity.
+          existing=()
+          while IFS= read -r line; do
+            line=${line#"${line%%[![:space:]]*}"}
+            existing+=("${line//\"/}")
+          done < <(security list-keychains -d user)
+          security list-keychains -d user -s "$keychain" "${existing[@]}"
+          echo "SIGNING_KEYCHAIN=$keychain" >> "$GITHUB_ENV"
+      - name: Sign the binary
+        if: steps.signing.outputs.sign == 'true'
+        env:
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+        run: |
+          codesign --force --options runtime --timestamp \
+            --keychain "$SIGNING_KEYCHAIN" \
+            --sign "$APPLE_SIGNING_IDENTITY" \
+            target/release/stalwart-mcp
+          codesign --verify --strict --verbose=2 target/release/stalwart-mcp
+          codesign --display --verbose=2 target/release/stalwart-mcp 2>&1 | grep -E '^(Authority|TeamIdentifier|Timestamp|flags)'
+          ./target/release/stalwart-mcp --version
+      - name: Notarize the binary
+        if: steps.signing.outputs.sign == 'true'
+        env:
+          APPLE_API_KEY_P8_BASE64: ${{ secrets.APPLE_API_KEY_P8_BASE64 }}
+          APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
+          APPLE_API_ISSUER_ID: ${{ secrets.APPLE_API_ISSUER_ID }}
+        run: |
+          # A bare Mach-O binary cannot be stapled, so the ticket is not embedded:
+          # Gatekeeper fetches it online on first launch.
+          notary="$RUNNER_TEMP/notary"
+          mkdir -p "$notary"
+          trap 'rm -rf "$notary"' EXIT
+          umask 077
+          key="$notary/AuthKey.p8"
+          printf '%s' "$APPLE_API_KEY_P8_BASE64" | base64 --decode > "$key"
+          auth=(--key "$key" --key-id "$APPLE_API_KEY_ID" --issuer "$APPLE_API_ISSUER_ID")
+          ditto -c -k --keepParent target/release/stalwart-mcp "$notary/stalwart-mcp.zip"
+          set +e
+          xcrun notarytool submit "$notary/stalwart-mcp.zip" "${auth[@]}" \
+            --wait --timeout 30m --output-format json > "$notary/result.json"
+          set -e
+          cat "$notary/result.json"
+          id=$(jq -r '.id // empty' "$notary/result.json" 2> /dev/null || true)
+          status=$(jq -r '.status // empty' "$notary/result.json" 2> /dev/null || true)
+          if [[ $status != Accepted ]]; then
+            echo "::error::Notarization finished with status '${status:-unknown}'"
+            if [[ -n $id ]]; then
+              xcrun notarytool log "$id" "${auth[@]}" || true
+            fi
+            exit 1
+          fi
+      - name: Remove the signing keychain and keys
+        if: always() && runner.os == 'macOS'
+        run: |
+          keychain="$RUNNER_TEMP/signing.keychain-db"
+          if [[ -f $keychain ]]; then
+            security delete-keychain "$keychain"
+          fi
+          rm -rf "$RUNNER_TEMP/signing.p12" "$RUNNER_TEMP/notary"
       - name: Create the archive
         env:
           COPYFILE_DISABLE: "1" # no AppleDouble files in macOS archives
@@ -201,3 +309,64 @@ jobs:
             --notes-file notes/release-notes.md \
             --prerelease=false \
             --latest
+
+  homebrew:
+    name: Homebrew cask
+    needs: [prepare, publish]
+    # Same gate as publish: only a tag push updates the tap.
+    if: github.event_name == 'push' && github.ref_type == 'tag' && startsWith(github.ref_name, 'v')
+    runs-on: ubuntu-22.04
+    env:
+      VERSION: ${{ needs.prepare.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-files
+          path: dist
+      - name: Render the cask
+        run: |
+          sha_for() {
+            awk -v file="stalwart-mcp-$VERSION-$1-apple-darwin.tar.gz" '$2 == file { print $1 }' dist/SHA256SUMS
+          }
+          arm=$(sha_for aarch64)
+          intel=$(sha_for x86_64)
+          if [[ -z $arm || -z $intel ]]; then
+            echo "::error::SHA256SUMS lacks a macOS archive"
+            exit 1
+          fi
+          scripts/render-cask.sh "$VERSION" "$arm" "$intel" > "$RUNNER_TEMP/stalwart-mcp.rb"
+          cat "$RUNNER_TEMP/stalwart-mcp.rb"
+      - name: Check the tap deploy key
+        env:
+          HOMEBREW_TAP_DEPLOY_KEY: ${{ secrets.HOMEBREW_TAP_DEPLOY_KEY }}
+        run: |
+          if [[ -z $HOMEBREW_TAP_DEPLOY_KEY ]]; then
+            echo "::error::The HOMEBREW_TAP_DEPLOY_KEY secret is not set"
+            exit 1
+          fi
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: webpatser/homebrew-tap
+          # Write-enabled deploy key of the tap repository; clones and pushes over SSH.
+          ssh-key: ${{ secrets.HOMEBREW_TAP_DEPLOY_KEY }}
+          path: homebrew-tap
+          # Keeps the key configured (core.sshCommand) for the push below;
+          # nothing else runs in this job after it.
+          persist-credentials: true
+      - name: Commit and push the cask
+        working-directory: homebrew-tap
+        run: |
+          mkdir -p Casks
+          cp "$RUNNER_TEMP/stalwart-mcp.rb" Casks/stalwart-mcp.rb
+          git add Casks/stalwart-mcp.rb
+          if git diff --cached --quiet; then
+            echo "The cask is already up to date"
+            exit 0
+          fi
+          git -c user.name="github-actions[bot]" \
+            -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
+            commit -m "stalwart-mcp $VERSION"
+          git push origin HEAD

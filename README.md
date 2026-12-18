@@ -92,7 +92,7 @@ Every change is tested in CI against Stalwart 1.3.1 (unit, integration and end-t
 
 Releases are numbered `<stalwart version>-<mcp revision>`. The first three numbers are the Stalwart Mail Server release the build was tested against; the number after the hyphen counts MCP-only releases on that Stalwart version. For example, `1.0.3-2` follows `1.0.3-1` on the same Stalwart, and `1.0.4-1` follows when Stalwart's API changes in 1.0.4. (Cargo requires three-part semver, hence `1.0.3-1` rather than `1.0.3.1`.) Releases before `1.0.3-1` (0.1.x, 0.2.0) keep their old numbers.
 
-Git tags follow the same scheme with a `v` prefix, `v<stalwart version>-<n>`; this release is `v1.3.1-2`.
+Git tags follow the same scheme with a `v` prefix, `v<stalwart version>-<n>`; this release is `v1.3.1-3`.
 
 To pick a build for your server, take the newest tag whose first three numbers are at or below your Stalwart version.
 
@@ -110,10 +110,29 @@ To pick a build for your server, take the newest tag whose first three numbers a
 | `1.3.0-2`    | 1.3.0    |
 | `1.3.1-1`    | 1.3.1    |
 | `1.3.1-2`    | 1.3.1    |
+| `1.3.1-3`    | 1.3.1    |
 
 Per-release test coverage is in [docs/TESTING.md](docs/TESTING.md#coverage-history).
 
 ## Installation
+
+### Homebrew (macOS, Apple silicon and Intel)
+
+Install the signed and notarized binary from the Homebrew tap:
+
+```bash
+brew install --cask webpatser/tap/stalwart-mcp
+```
+
+If Homebrew refuses to load the cask from an untrusted tap, run `brew trust --tap webpatser/tap` first.
+
+Upgrade later with:
+
+```bash
+brew upgrade --cask stalwart-mcp
+```
+
+The binary lands at `/opt/homebrew/bin/stalwart-mcp` on Apple silicon and `/usr/local/bin/stalwart-mcp` on Intel. Full documentation: https://documentation.downsized.nl/stalwart-mcp
 
 ### Prebuilt binaries
 
@@ -130,7 +149,7 @@ The [latest release](https://github.com/webpatser/stalwart-mcp/releases/latest) 
 Download the archive for your platform and `SHA256SUMS`, here for Apple Silicon:
 
 ```bash
-VERSION=1.3.1-2
+VERSION=1.3.1-3
 TARGET=aarch64-apple-darwin
 BASE="https://github.com/webpatser/stalwart-mcp/releases/download/v$VERSION"
 curl -fLO "$BASE/stalwart-mcp-$VERSION-$TARGET.tar.gz"
@@ -161,7 +180,7 @@ install -m 755 "stalwart-mcp-$VERSION-$TARGET/stalwart-mcp" ~/.local/bin/
 
 On Windows, compare the output of `Get-FileHash <archive>.zip` in PowerShell with the line in `SHA256SUMS`, then unpack the archive with `Expand-Archive`.
 
-The macOS and Windows binaries are not signed with a developer certificate (and the macOS ones are not notarized), so macOS Gatekeeper or Windows SmartScreen may warn about or block them, mostly after a download with a browser. Verify the archive as above before you allow the binary to run, or build from source.
+The macOS binaries are signed with a developer certificate and notarized from `1.3.1-3`, so Gatekeeper accepts them. The Windows binary is still unsigned, so SmartScreen may warn about or block it, mostly after a download with a browser. Verify the archive as above before you allow the binary to run, or build from source. More in the [documentation](https://documentation.downsized.nl/stalwart-mcp).
 
 ### From source
 
