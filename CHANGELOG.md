@@ -1,5 +1,16 @@
 # Changelog
 
+## [1.3.2-1] - 2026-12-25
+
+Targets Stalwart 1.3.2 and refreshes dependencies. No tools were added or removed.
+
+### Changed
+- The CI job `integration` and `scripts/ci-stalwart.sh` use a pinned Stalwart 1.3.2 image.
+
+### Dependencies
+- `rmcp` 3.16 to 3.17.
+- Lockfile refresh, including `tokio` 1.55.0, `thiserror` 2.0.24, `uuid` 1.30.0, `libc` 0.2.192, `rustix` 1.1.7 and `cc` 1.16.0.
+
 ## [1.3.1-3] - 2026-12-18
 
 ### Added

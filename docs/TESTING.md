@@ -10,7 +10,7 @@ How stalwart-mcp is tested, how to run each layer locally, and what is not cover
 | Integration tests | `tests/integration_account.rs`, `tests/integration_mail.rs` (all `#[ignore]`) | Yes | Yes, job `integration` |
 | End-to-end script | `scripts/e2e.py` | Yes | Yes, job `integration` (with `--send`) |
 
-CI (`.github/workflows/ci.yml`) runs on every pull request and push to `main`. The `integration` job starts a throwaway Stalwart 1.3.1 in Docker with `scripts/ci-stalwart.sh`, runs the integration tests, then runs `scripts/e2e.py --send` against a debug build. Nothing in CI touches a real mail server.
+CI (`.github/workflows/ci.yml`) runs on every pull request and push to `main`. The `integration` job starts a throwaway Stalwart 1.3.2 in Docker with `scripts/ci-stalwart.sh`, runs the integration tests, then runs `scripts/e2e.py --send` against a debug build. Nothing in CI touches a real mail server.
 
 ## Unit tests
 
@@ -98,10 +98,11 @@ During the run a secret-less instance listens on a loopback port with access to 
 
 ## Coverage history
 
-CI has run the integration tests and the end-to-end script against a throwaway Stalwart 1.3.1 since `1.3.1-2`. Earlier rows record what was run by hand.
+CI has run the integration tests and the end-to-end script against a throwaway server, Stalwart 1.3.1 from `1.3.1-2` and 1.3.2 from `1.3.2-1`. Earlier rows record what was run by hand.
 
 | Release | Stalwart | Coverage |
 |---------|----------|----------|
+| `1.3.2-1` | 1.3.2 | Unit, integration (18) and end-to-end (107 checks) tests in CI against a throwaway server. |
 | `1.3.1-3` | 1.3.1 | Unit, integration (18) and end-to-end (107 checks) tests in CI against a throwaway server. |
 | `1.3.1-2` | 1.3.1 | Unit, integration (18) and end-to-end (107 checks) tests in CI against a throwaway server. |
 | `1.3.1-1` | 1.3.1 | Unit tests (284); CI and release build on macOS, Linux and Windows. Live check: read-only `mail_list_folders`. |
