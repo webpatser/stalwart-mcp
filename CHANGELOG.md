@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.4.0-1] - 2026-12-28
+
+Targets Stalwart 1.4.0. No tools were added or removed.
+
+### Changed
+- The CI job `integration` and `scripts/ci-stalwart.sh` use a pinned Stalwart 1.4.0 image.
+
 ## [1.3.2-1] - 2026-12-27
 
 Targets Stalwart 1.3.2 and refreshes dependencies. No tools were added or removed.

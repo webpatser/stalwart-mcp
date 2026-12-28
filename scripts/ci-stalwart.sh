@@ -14,7 +14,7 @@
 
 set -euo pipefail
 
-IMAGE="${STALWART_IMAGE:-stalwartlabs/stalwart:v1.3.2@sha256:387e8b7a1ff8b51356c67b7f9df2e4832d6f9015ed17237324a5d0207619028a}"
+IMAGE="${STALWART_IMAGE:-stalwartlabs/stalwart:v1.4.0@sha256:268bd7156574885e3ef61bda9875a3cf264210461a006930543af978854c1353}"
 CONTAINER="${STALWART_CONTAINER:-stalwart-mcp-test}"
 PORT="${STALWART_PORT:-8080}"
 BASE="http://127.0.0.1:${PORT}"
