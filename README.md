@@ -122,7 +122,7 @@ Per-release test coverage is in [docs/TESTING.md](docs/TESTING.md#coverage-histo
 
 ### Homebrew (macOS, Apple silicon and Intel)
 
-Install the signed and notarized binary from the Homebrew tap:
+Install the signed and notarized binary from the Homebrew tap (needs macOS 26 Tahoe or newer; on older versions, [build from source](#from-source)):
 
 ```bash
 brew install --cask webpatser/tap/stalwart-mcp
@@ -144,8 +144,8 @@ The [latest release](https://github.com/webpatser/stalwart-mcp/releases/latest) 
 
 | Platform | Archive |
 |----------|---------|
-| macOS, Apple Silicon | `stalwart-mcp-<version>-aarch64-apple-darwin.tar.gz` |
-| macOS, Intel | `stalwart-mcp-<version>-x86_64-apple-darwin.tar.gz` |
+| macOS 26+, Apple Silicon | `stalwart-mcp-<version>-aarch64-apple-darwin.tar.gz` |
+| macOS 26+, Intel | `stalwart-mcp-<version>-x86_64-apple-darwin.tar.gz` |
 | Linux x86_64 (glibc 2.35+) | `stalwart-mcp-<version>-x86_64-unknown-linux-gnu.tar.gz` |
 | Linux ARM64 (glibc 2.35+) | `stalwart-mcp-<version>-aarch64-unknown-linux-gnu.tar.gz` |
 | Windows x86_64 | `stalwart-mcp-<version>-x86_64-pc-windows-msvc.zip` |

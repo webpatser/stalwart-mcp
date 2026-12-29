@@ -16,7 +16,7 @@ cask "stalwart-mcp" do
     strategy :github_latest
   end
 
-  depends_on :macos
+  depends_on macos: :tahoe
 
   binary "stalwart-mcp-#{version}-#{arch}-apple-darwin/stalwart-mcp"
 
