@@ -11,7 +11,7 @@
 //! target. The save is refused when the file changed on disk since it was
 //! loaded. A new file is created with mode 0600, missing directories with 0700.
 
-use crate::config::{AppConfig, DEFAULT_PASSWORD_ENV};
+use crate::config::{AppConfig, AuthMethod, DEFAULT_PASSWORD_ENV};
 use crate::error::AppError;
 use figment::Figment;
 use figment::providers::{Format, Toml};
@@ -50,6 +50,7 @@ pub struct AccountEntry {
     pub name: String,
     pub url: String,
     pub username: String,
+    pub auth_method: AuthMethod,
     pub password: PasswordSetting,
 }
 
@@ -60,6 +61,7 @@ pub struct AccountUpdate {
     pub name: Option<String>,
     pub url: Option<String>,
     pub username: Option<String>,
+    pub auth_method: Option<AuthMethod>,
     pub password: Option<PasswordSetting>,
 }
 
@@ -199,6 +201,9 @@ impl ConfigDocument {
         table.insert("name", toml_edit::value(entry.name.as_str()));
         table.insert("url", toml_edit::value(entry.url.as_str()));
         table.insert("username", toml_edit::value(entry.username.as_str()));
+        if entry.auth_method == AuthMethod::Bearer {
+            table.insert("auth_method", toml_edit::value("bearer"));
+        }
         set_password(&mut table, &entry.password);
 
         // When the new block becomes the last table, it goes after the text
@@ -259,6 +264,13 @@ impl ConfigDocument {
         }
         if let Some(v) = &update.url {
             set_value(table, "url", Value::from(v.as_str()));
+        }
+        match update.auth_method {
+            Some(AuthMethod::Bearer) => set_value(table, "auth_method", Value::from("bearer")),
+            Some(AuthMethod::Basic) => {
+                table.remove("auth_method");
+            }
+            None => {}
         }
         if let Some(v) = &update.username {
             set_value(table, "username", Value::from(v.as_str()));
@@ -648,6 +660,18 @@ fn read_entry(table: &dyn TableLike, index: usize) -> Result<AccountEntry, AppEr
     Ok(AccountEntry {
         url: field("url")?,
         username: field("username")?,
+        auth_method: match table.get("auth_method") {
+            None | Some(Item::None) => AuthMethod::Basic,
+            Some(item) => match item.as_str() {
+                Some("basic") => AuthMethod::Basic,
+                Some("bearer") => AuthMethod::Bearer,
+                _ => {
+                    return Err(AppError::Config(format!(
+                        "Invalid auth_method for account '{name}'"
+                    )));
+                }
+            },
+        },
         name,
         password,
     })
@@ -661,6 +685,7 @@ mod tests {
         AccountEntry {
             name: name.into(),
             url: "https://mail.example.com".into(),
+            auth_method: AuthMethod::Basic,
             username: format!("{name}@example.com"),
             password: PasswordSetting::DefaultEnv,
         }
@@ -846,6 +871,7 @@ mod tests {
             [AccountEntry {
                 name: "work".into(),
                 url: "https://work.example.com".into(),
+                auth_method: AuthMethod::Basic,
                 username: "a@example.com".into(),
                 password: PasswordSetting::Command(argv),
             }]

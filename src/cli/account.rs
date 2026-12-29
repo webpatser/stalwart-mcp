@@ -21,7 +21,7 @@
 //! item again and leaves the old one untouched.
 
 use super::{CliError, Prompter, Verifier};
-use crate::config::{AccountConfig, AppConfig, DEFAULT_PASSWORD_ENV};
+use crate::config::{AccountConfig, AppConfig, AuthMethod, DEFAULT_PASSWORD_ENV};
 use crate::config_edit::{
     AccountEntry, AccountUpdate, ConfigDocument, DefaultAccountChange, PasswordSetting,
 };
@@ -146,6 +146,10 @@ pub struct AddArgs {
     /// Login username
     #[arg(long)]
     pub username: Option<String>,
+    /// JMAP authentication scheme (defaults to basic on add). For bearer,
+    /// supply the raw token via the selected password source.
+    #[arg(long, value_enum)]
+    pub auth_method: Option<AuthMethod>,
 
     /// Make this the default account (the first account always is)
     #[arg(long)]
@@ -179,6 +183,10 @@ pub struct EditArgs {
     /// New login username
     #[arg(long)]
     pub username: Option<String>,
+    /// JMAP authentication scheme (defaults to basic on add). For bearer,
+    /// supply the raw token via the selected password source.
+    #[arg(long, value_enum)]
+    pub auth_method: Option<AuthMethod>,
 
     /// Make this the default account
     #[arg(long)]
@@ -1021,6 +1029,7 @@ fn account_config(entry: &AccountEntry) -> AccountConfig {
         name: entry.name.clone(),
         url: entry.url.clone(),
         username: entry.username.clone(),
+        auth_method: entry.auth_method,
         from: None,
         password_env,
         password_command,
@@ -1133,6 +1142,7 @@ async fn add(
         name: name.clone(),
         url: url.clone(),
         username: username.clone(),
+        auth_method: args.auth_method.unwrap_or_default(),
         password: PasswordSetting::DefaultEnv,
     };
     let password = if args.no_verify {
@@ -1304,11 +1314,12 @@ async fn edit(
     if args.rename.is_none()
         && args.url.is_none()
         && args.username.is_none()
+        && args.auth_method.is_none()
         && source.is_none()
         && !args.default
     {
         return Err(CliError::Usage(
-            "nothing to change; pass --rename, --url, --username, --default or a password flag"
+            "nothing to change; pass --rename, --url, --username, --auth-method, --default or a password flag"
                 .into(),
         ));
     }
@@ -1362,10 +1373,16 @@ async fn edit(
             .username
             .clone()
             .unwrap_or_else(|| current.username.clone()),
+        auth_method: args.auth_method.unwrap_or(current.auth_method),
         password: current.password.clone(),
     };
 
-    let password = if !args.no_verify && (url_changed || username_changed || explicit_source) {
+    let password = if !args.no_verify
+        && (url_changed
+            || username_changed
+            || explicit_source
+            || probe.auth_method != current.auth_method)
+    {
         let password = match &source {
             Some(source) => source.password(&new_name).await?,
             None => account_config(&probe).resolve_password().await?,
@@ -1396,6 +1413,7 @@ async fn edit(
         name: args.rename.clone().filter(|n| n != &current.name),
         url: args.url.clone(),
         username: args.username.clone(),
+        auth_method: args.auth_method,
         password: setting.clone(),
     };
     let default = args.default.then_some(new_name.as_str());
@@ -1485,6 +1503,7 @@ fn restore_account(
             name: Some(before.name.clone()),
             url: Some(before.url.clone()),
             username: Some(before.username.clone()),
+            auth_method: Some(before.auth_method),
             password: Some(before.password.clone()),
         },
     )?;
@@ -1722,6 +1741,7 @@ fn list(path: &Path, json: bool, out: &mut impl Write) -> Result<(), CliError> {
                     "name": a.name,
                     "url": a.url,
                     "username": a.username,
+                    "auth_method": a.auth_method,
                     "default": default == Some(a.name.as_str()),
                     "password_source": SourceDescription::of(&a.password).to_json(),
                 })
@@ -1752,7 +1772,12 @@ fn list(path: &Path, json: bool, out: &mut impl Write) -> Result<(), CliError> {
                 a.name.clone(),
                 a.url.clone(),
                 a.username.clone(),
-                SourceDescription::of(&a.password).to_string(),
+                match a.auth_method {
+                    AuthMethod::Basic => SourceDescription::of(&a.password).to_string(),
+                    AuthMethod::Bearer => {
+                        format!("bearer via {}", SourceDescription::of(&a.password))
+                    }
+                },
             ]
         })
         .collect();
@@ -2389,6 +2414,7 @@ mod tests {
             doc.add_account(&AccountEntry {
                 name: name.into(),
                 url: "https://mail.example.com".into(),
+                auth_method: AuthMethod::Basic,
                 username: format!("{name}@example.com"),
                 password,
             })
@@ -2606,6 +2632,7 @@ mod tests {
         doc.add_account(&AccountEntry {
             name: "k".into(),
             url: "https://mail.example.com".into(),
+            auth_method: AuthMethod::Basic,
             username: "k@example.com".into(),
             password: PasswordSetting::Command(
                 ["/usr/bin/security", "find-generic-password", "-w"]
@@ -2977,6 +3004,42 @@ esac
         }
 
         #[tokio::test]
+        async fn bearer_keychain_round_trip_and_edit() {
+            let f = Fakes::new();
+            let (_d, path) = temp_config();
+            let verifier = FakeVerifier::default();
+            let mut args = add_args("work", &KEYCHAIN_STDIN);
+            args.extend(["--auth-method".into(), "bearer".into()]);
+            let (result, out) =
+                run_in(&args, &path, &mut stdin_script(), &verifier, &f.stores()).await;
+            assert!(result.expect("add") && !out.contains(FAKE));
+            f.assert_no_secret_in_argv();
+            assert!(!std::fs::read_to_string(&path).unwrap().contains(FAKE));
+            let load = || AppConfig::load(Some(&path)).unwrap().accounts.remove(0);
+            assert_eq!(load().auth_method, AuthMethod::Bearer);
+            assert_eq!(
+                load().password_command.unwrap(),
+                f.keychain().password_command("work")
+            );
+            let listing = run_ok(&["list", "--json"], &path, &verifier).await;
+            assert_eq!(
+                serde_json::from_str::<serde_json::Value>(&listing).unwrap()["accounts"][0]["auth_method"],
+                "bearer"
+            );
+            run_ok(&["edit", "work", "--default", "--yes"], &path, &verifier).await;
+            assert_eq!(load().auth_method, AuthMethod::Bearer);
+            let before = verifier.calls().len();
+            run_ok(
+                &["edit", "work", "--auth-method", "basic", "--yes"],
+                &path,
+                &verifier,
+            )
+            .await;
+            assert_eq!(verifier.calls().len(), before + 1);
+            assert_eq!(load().auth_method, AuthMethod::Basic);
+        }
+
+        #[tokio::test]
         async fn keychain_add_sends_the_password_on_stdin_only() {
             let f = Fakes::new();
             let (_d, path) = temp_config();
@@ -3048,6 +3111,7 @@ esac
             doc.add_account(&AccountEntry {
                 name: "other".into(),
                 url: "https://mail.example.com".into(),
+                auth_method: AuthMethod::Basic,
                 username: "o@example.com".into(),
                 password: PasswordSetting::Command(f.keychain().password_command("shared")),
             })
@@ -3201,6 +3265,7 @@ esac
             let entry = |name: &str, argv: Vec<String>| AccountEntry {
                 name: name.into(),
                 url: "https://mail.example.com".into(),
+                auth_method: AuthMethod::Basic,
                 username: "x@example.com".into(),
                 password: PasswordSetting::Command(argv),
             };
@@ -3267,6 +3332,7 @@ esac
             doc.add_account(&AccountEntry {
                 name: "alias".into(),
                 url: "https://mail.example.com".into(),
+                auth_method: AuthMethod::Basic,
                 username: "u@example.com".into(),
                 password: PasswordSetting::Command(f.keychain().password_command("work")),
             })

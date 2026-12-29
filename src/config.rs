@@ -30,11 +30,24 @@ pub struct AppConfig {
     pub auth: AuthConfig,
 }
 
+/// How the resolved account secret is presented to JMAP.
+#[derive(
+    Debug, Default, Deserialize, serde::Serialize, Clone, Copy, PartialEq, Eq, clap::ValueEnum,
+)]
+#[serde(rename_all = "lowercase")]
+pub enum AuthMethod {
+    #[default]
+    Basic,
+    Bearer,
+}
+
 #[derive(Debug, Deserialize, Clone)]
 pub struct AccountConfig {
     pub name: String,
     pub url: String,
     pub username: String,
+    #[serde(default)]
+    pub auth_method: AuthMethod,
     /// Sending identity email. Config-file only; when unset, `username` is
     /// used. A configured address must match an identity exactly.
     #[serde(default)]
@@ -535,6 +548,15 @@ mod tests {
     const ACCOUNT: &str = "[[accounts]]\nname = \"a\"\nurl = \"https://mail.example.com\"\nusername = \"user@example.com\"\n";
 
     #[test]
+    fn account_auth_defaults_to_basic_and_rejects_unknown_methods() {
+        assert_eq!(
+            load_str(ACCOUNT).unwrap().accounts[0].auth_method,
+            AuthMethod::Basic
+        );
+        assert!(load_str(&format!("{ACCOUNT}auth_method = 'invalid'\n")).is_err());
+    }
+
+    #[test]
     fn load_password_env_only() {
         let config = load_str(&format!("{ACCOUNT}password_env = \"MY_PASSWORD\"\n")).expect("ok");
         assert_eq!(
@@ -790,6 +812,7 @@ mod tests {
             url: "https://mail.example.com".into(),
             username: "user@example.com".into(),
             from: None,
+            auth_method: Default::default(),
             password_env: None,
             password_command: Some(vec![
                 "/bin/sh".into(),
@@ -829,6 +852,7 @@ mod tests {
             url: "https://mail.example.com".into(),
             username: "user@example.com".into(),
             from: None,
+            auth_method: Default::default(),
             password_env: None,
             password_command: Some(argv.to_vec()),
         };
