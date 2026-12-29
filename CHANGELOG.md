@@ -1,5 +1,13 @@
 # Changelog
 
+## [1.4.0-1] - 2026-12-28
+
+Targets Stalwart 1.4.0. No tools were added or removed.
+
+### Changed
+- The CI job `integration` and `scripts/ci-stalwart.sh` use a pinned Stalwart 1.4.0 image.
+- Drop support for macOS older than 26 (Tahoe) in the released binaries and the Homebrew cask: both now require macOS 26 or newer (before: macOS 11). The macOS binaries are built on macOS 26. Older macOS versions can build from source.
+
 ## [1.3.2-1] - 2026-12-27
 
 Targets Stalwart 1.3.2 and refreshes dependencies. No tools were added or removed.

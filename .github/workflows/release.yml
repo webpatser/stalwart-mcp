@@ -73,9 +73,9 @@ jobs:
       matrix:
         include:
           - target: aarch64-apple-darwin
-            runner: macos-15
+            runner: macos-26
           - target: x86_64-apple-darwin
-            runner: macos-15-intel
+            runner: macos-26-intel
           # Ubuntu 22.04 (glibc 2.35), so the binaries also run on older distributions.
           - target: x86_64-unknown-linux-gnu
             runner: ubuntu-22.04
@@ -92,10 +92,9 @@ jobs:
       # Link the C runtime statically, so the .exe does not need the Visual C++
       # runtime. Cargo reads this variable for the Windows target only.
       CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS: "-C target-feature=+crt-static"
-      # Oldest macOS the binaries support, for both Apple targets (the aarch64
-      # default; x86_64 would default to 10.12). Big Sur is also the oldest macOS
-      # Homebrew supports, so the cask needs no minimum. Ignored elsewhere.
-      MACOSX_DEPLOYMENT_TARGET: "11.0"
+      # Minimum macOS for both Apple targets; the Homebrew cask declares the same
+      # minimum. Ignored elsewhere.
+      MACOSX_DEPLOYMENT_TARGET: "26.0"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -110,6 +109,15 @@ jobs:
           fi
       - run: cargo test --locked
       - run: cargo build --locked --release
+      - name: Check the minimum macOS of the binary
+        if: runner.os == 'macOS'
+        run: |
+          minos=$(vtool -show-build target/release/stalwart-mcp | awk '$1 == "minos" { print $2 }')
+          echo "minos $minos"
+          if [[ $minos != "$MACOSX_DEPLOYMENT_TARGET" ]]; then
+            echo "::error::Expected minos $MACOSX_DEPLOYMENT_TARGET"
+            exit 1
+          fi
       - name: Check the binary version
         run: |
           actual=$(./target/release/stalwart-mcp --version | tr -d '\r')
