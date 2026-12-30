@@ -7,5 +7,6 @@ pub mod jmap;
 pub mod mcp;
 pub mod notifications;
 pub mod rate_limit;
+mod redact;
 pub mod secret;
 pub mod secret_store;

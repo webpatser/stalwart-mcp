@@ -132,6 +132,20 @@ fn input_error(e: std::io::Error) -> CliError {
     CliError::Usage(format!("cannot read from the terminal: {e}"))
 }
 
+/// Ask for a secret on the terminal `config` names (tests pass typed bytes).
+fn prompt_secret(question: &str, config: rpassword::Config<'_>) -> Result<Secret, CliError> {
+    let secret = rpassword::prompt_password_with_config(format!("{question}: "), config)
+        .map(Secret::new)
+        .map_err(input_error)?;
+    // rpassword turns invalid UTF-8 into U+FFFD instead of returning an error.
+    if secret.expose().contains(char::REPLACEMENT_CHARACTER) {
+        return Err(CliError::Usage(
+            "the password typed on the terminal is not valid UTF-8".into(),
+        ));
+    }
+    Ok(secret)
+}
+
 impl Prompter for TerminalPrompter {
     fn interactive(&self) -> bool {
         self.interactive
@@ -156,9 +170,7 @@ impl Prompter for TerminalPrompter {
     }
 
     fn ask_secret(&mut self, question: &str) -> Result<Secret, CliError> {
-        rpassword::prompt_password(format!("{question}: "))
-            .map(Secret::new)
-            .map_err(input_error)
+        prompt_secret(question, rpassword::ConfigBuilder::new().build())
     }
 
     fn read_password_stdin(&mut self) -> Result<Secret, CliError> {
@@ -222,6 +234,37 @@ mod tests {
         match parse(&all).expect("parses").command {
             Commands::Account { action } => action,
             other => panic!("not an account command: {other:?}"),
+        }
+    }
+
+    fn type_secret(bytes: &[u8]) -> Result<Secret, CliError> {
+        let config = rpassword::ConfigBuilder::new()
+            .input_data(bytes)
+            .output_discard()
+            .build();
+        prompt_secret("Password", config)
+    }
+
+    #[test]
+    fn a_typed_secret_that_is_not_utf8_is_refused() {
+        for bytes in [
+            &b"hunter2\xff\n"[..],
+            b"hunter2\xe9\n",
+            b"hun\xc3ter2\n",
+            b"\x80hunter2\n",
+            "hunter2\u{FFFD}\n".as_bytes(),
+        ] {
+            let err = type_secret(bytes).expect_err("refused");
+            let text = format!("{err} {err:#} {err:?}");
+            assert!(text.contains("not valid UTF-8"), "{text}");
+            assert!(
+                !text.contains("hun") && !text.contains("ter2") && !text.contains('\u{FFFD}'),
+                "{text}"
+            );
+        }
+        for password in ["hunter2", "pässwörd €𝄞"] {
+            let secret = type_secret(format!("{password}\n").as_bytes()).expect("accepted");
+            assert_eq!(secret.expose(), password);
         }
     }
 

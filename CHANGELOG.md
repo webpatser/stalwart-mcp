@@ -2,12 +2,21 @@
 
 ## [Unreleased]
 
-Refreshes dependencies. No tools were added or removed.
+Adds bearer authentication for JMAP, keeps secrets out of errors and logs, and refreshes dependencies. No tools were added or removed.
+
+### Added
+- An account can set `auth_method = "bearer"` to send its secret (for example a Stalwart API key) as an HTTP Bearer token on JMAP requests. The default stays `"basic"`. `account add` and `account edit` take `--auth-method`, and `account list` shows the method. All password sources work for tokens (#15, thanks @kabasm).
+- With bearer authentication a warning is logged on stderr when the token belongs to another user than the configured `username` (compared without regard to case). It appears on `serve` and `account test`, and when `account add` or `account edit` checks the credentials. The connection is not refused, because an alias or login name can differ.
 
 ### Changed
 - `STALWART_MCP_*` values are now always trimmed. Before, whitespace around a value stayed in some cases, for example when an unquoted value contained a comma, bracket or brace. If `STALWART_MCP_AUTH_SECRET` is such a value (say, with a trailing line break), tokens signed with the untrimmed secret stop working and must be created again. Whitespace inside double quotes is kept.
 - Error messages for an invalid config name the key in a new format, for example `for key "auth" > "secret"`, and give the source on a separate line.
 - The config file may use TOML 1.1 syntax, such as an inline table that spans several lines.
+
+### Fixed
+- Config errors no longer show values from the config file or from `STALWART_MCP_*` variables, which could include a password or `auth.secret`. A syntax error gives the file, line, column and cause without quoting the line. A type error gives the key, the type found and the type expected, with the file, line and column or the name of the variable.
+- Log lines, error messages and `Debug` output leave out `auth.secret`, the arguments of a `password_command`, credentials inside an account `url`, an invalid `from` address, and a `password_env` value that is not an upper-case variable name. `account list` also leaves out credentials inside a `url`. When a `password_command` fails, its arguments of four or more characters are replaced by `<argument>` in the stderr line that is shown.
+- The interactive password prompt refuses input that is not valid UTF-8, as `--password-stdin` already did. Before, invalid bytes were replaced by U+FFFD and the changed password could be stored.
 
 ### Dependencies
 - `figment` 0.10 to 0.11. This removes 10 crates from the lockfile, including `pear` and second copies of `toml_edit` and `winnow`.

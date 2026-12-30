@@ -276,7 +276,7 @@ auth_method = "bearer"
 password_command = ["/usr/bin/security", "find-generic-password", "-s", "stalwart-mcp", "-a", "work", "-w"]
 ```
 
-Or run `stalwart-mcp account add --name work --url https://mail.example.org --username you@example.org --auth-method bearer --password-source keychain` and enter the raw token at the password prompt. Use HTTPS and a key scoped to the intended mailbox and operations. The token determines the authenticated account. The required `username` field is not sent in the Bearer header.
+Or run `stalwart-mcp account add --name work --url https://mail.example.org --username you@example.org --auth-method bearer --password-source keychain` and enter the raw token at the password prompt. Use HTTPS and a key scoped to the intended mailbox and operations. The token determines the authenticated account. The required `username` field is not sent in the Bearer header. If the server reports another username for the token than the configured one (ignoring case), a warning on stderr names both. The connection still works, because an alias or login name can differ. Check then that the token belongs to the intended mailbox.
 
 All password sources below also work for tokens. Supply just the token without the `Bearer ` prefix. A command runs at connection time. There is no automatic OAuth refresh or fallback to Basic. Restart the server after rotating a token.
 

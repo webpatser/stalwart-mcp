@@ -1,4 +1,5 @@
 use crate::error::AppError;
+use crate::redact::{self, ShownCommand, shown_env_var, shown_program, shown_url};
 use crate::secret::{DEFAULT_COMMAND_TIMEOUT, Secret, run_password_command};
 use figment::{
     Figment,
@@ -6,6 +7,7 @@ use figment::{
 };
 use serde::Deserialize;
 use std::collections::HashSet;
+use std::fmt;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -41,7 +43,7 @@ pub enum AuthMethod {
     Bearer,
 }
 
-#[derive(Debug, Deserialize, Clone)]
+#[derive(Deserialize, Clone)]
 pub struct AccountConfig {
     pub name: String,
     pub url: String,
@@ -62,13 +64,43 @@ pub struct AccountConfig {
     pub password_command: Option<Vec<String>>,
 }
 
+/// Leaves out URL credentials and command arguments.
+impl fmt::Debug for AccountConfig {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("AccountConfig")
+            .field("name", &self.name)
+            .field("url", &shown_url(&self.url))
+            .field("username", &self.username)
+            .field("auth_method", &self.auth_method)
+            .field("from", &self.from)
+            .field(
+                "password_env",
+                &self.password_env.as_deref().map(shown_env_var),
+            )
+            .field(
+                "password_command",
+                &self.password_command.as_deref().map(ShownCommand),
+            )
+            .finish()
+    }
+}
+
 /// Where an account's password comes from.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub enum PasswordSource<'a> {
     /// The named environment variable.
     Env(&'a str),
     /// The stdout of this argv.
     Command(&'a [String]),
+}
+
+impl fmt::Debug for PasswordSource<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Env(var) => f.debug_tuple("Env").field(&shown_env_var(var)).finish(),
+            Self::Command(argv) => f.debug_tuple("Command").field(&ShownCommand(argv)).finish(),
+        }
+    }
 }
 
 impl AccountConfig {
@@ -99,13 +131,16 @@ impl AccountConfig {
         timeout: Duration,
     ) -> Result<Secret, AppError> {
         match self.password_source()? {
-            PasswordSource::Env(var) => std::env::var(var)
-                .map(Secret::new)
-                .map_err(|_| AppError::Config(format!("Environment variable '{var}' not set"))),
+            PasswordSource::Env(var) => std::env::var(var).map(Secret::new).map_err(|_| {
+                AppError::Config(format!(
+                    "Environment variable '{}' not set",
+                    shown_env_var(var)
+                ))
+            }),
             PasswordSource::Command(argv) => {
                 tracing::warn!(
                     account = %self.name,
-                    program = %argv.first().map(String::as_str).unwrap_or_default(),
+                    program = %argv.first().map(|p| shown_program(p)).unwrap_or_default(),
                     "Running password_command"
                 );
                 run_password_command(argv, timeout).await.map_err(|e| {
@@ -150,7 +185,7 @@ impl AccountConfig {
             let domain = parts.next().unwrap_or_default();
             if local.is_empty() || domain.is_empty() || parts.next().is_some() {
                 return Err(AppError::Config(format!(
-                    "Account '{name}' has an invalid from address '{from}': expected exactly one '@' with non-empty local and domain parts"
+                    "Account '{name}' has an invalid from address: expected exactly one '@' with non-empty local and domain parts"
                 )));
             }
         }
@@ -238,10 +273,18 @@ impl Default for NotificationsConfig {
     }
 }
 
-#[derive(Debug, Deserialize, Clone, Default)]
+#[derive(Deserialize, Clone, Default)]
 pub struct AuthConfig {
     /// Secret for signing/validating JWT tokens. Auto-generated on first `token create` if not set.
     pub secret: Option<String>,
+}
+
+impl fmt::Debug for AuthConfig {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("AuthConfig")
+            .field("secret", &self.secret.as_ref().map(|_| "<redacted>"))
+            .finish()
+    }
 }
 
 impl AuthConfig {
@@ -346,15 +389,21 @@ impl AppConfig {
             }
         };
 
+        // figment parses the text again; this parse gives syntax errors and the
+        // position of a key without quoting the file.
+        let document = redact::parse_toml(&content, path.display())?;
+        let extract_error =
+            |e| AppError::Config(redact::extract_error(e, &document, path.display()));
+
         let mut config: AppConfig = Figment::new()
             .merge(Toml::string(&content))
             .merge(env_provider())
             .extract()
-            .map_err(|e| AppError::Config(e.to_string()))?;
+            .map_err(extract_error)?;
         // Accounts come from the file bytes alone, never from the merge.
         let file_only: FileOnly = Figment::from(Toml::string(&content))
             .extract()
-            .map_err(|e| AppError::Config(e.to_string()))?;
+            .map_err(extract_error)?;
         config.accounts = file_only.accounts;
 
         config.validate_accounts()?;

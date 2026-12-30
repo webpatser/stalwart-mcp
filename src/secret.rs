@@ -2,6 +2,7 @@
 //! permission check for config files that contain a command.
 
 use crate::error::AppError;
+use crate::redact::{mask_arguments, shown_program};
 use crate::secret_store::is_executable_file;
 use std::ffi::OsStr;
 use std::fmt;
@@ -62,7 +63,8 @@ fn wipe(mut bytes: Vec<u8>) {
 
 /// Why a `password_command` produced no password. The messages never contain
 /// stdout bytes; a failing command contributes its exit status and at most the
-/// first stderr line (control characters removed, capped at 200 characters).
+/// first stderr line (control characters removed, the command's own arguments
+/// masked, capped at 200 characters).
 #[derive(Debug, Error)]
 pub enum PasswordCommandError {
     #[error("password_command is empty")]
@@ -119,6 +121,7 @@ fn program_name(program: &str, windows: bool) -> Result<ProgramName, String> {
             ProgramName::Bare(program.to_string())
         });
     }
+    let shown = shown_program(program);
     let is_separator = |c: char| c == '/' || c == '\\';
     let mut chars = program.chars();
     if chars.next().is_some_and(|c| c.is_ascii_alphabetic())
@@ -126,14 +129,14 @@ fn program_name(program: &str, windows: bool) -> Result<ProgramName, String> {
         && !chars.next().is_some_and(is_separator)
     {
         return Err(format!(
-            "password command program '{program}' is relative to the current directory of its \
+            "password command program '{shown}' is relative to the current directory of its \
              drive; give its absolute path"
         ));
     }
     let file_name = program.rsplit(is_separator).next().unwrap_or_default();
     if file_name.contains(':') {
         return Err(format!(
-            "password command program '{program}' has a ':' in its file name, which names an \
+            "password command program '{shown}' has a ':' in its file name, which names an \
              alternate data stream; give the path of an .exe file"
         ));
     }
@@ -142,7 +145,7 @@ fn program_name(program: &str, windows: bool) -> Result<ProgramName, String> {
         None if !file_name.is_empty() => format!("{program}.exe"),
         _ => {
             return Err(format!(
-                "password command program '{program}' is not an .exe file; batch files and other \
+                "password command program '{shown}' is not an .exe file; batch files and other \
                  scripts are not run, so name the .exe of their interpreter and pass the script \
                  as an argument"
             ));
@@ -173,8 +176,8 @@ pub fn resolve_program(
             let candidate = cwd.join(path);
             if !is_executable_file(&candidate) {
                 return Err(format!(
-                    "password command program {} is not an executable file",
-                    candidate.display()
+                    "password command program '{}' is not an executable file",
+                    shown_program(program)
                 ));
             }
             candidate
@@ -187,8 +190,8 @@ pub fn resolve_program(
             .find(|candidate| is_executable_file(candidate))
             .ok_or_else(|| {
                 format!(
-                    "password command program '{program}' was not found on PATH; give its \
-                     absolute path"
+                    "password command program '{}' was not found on PATH; give its absolute path",
+                    shown_program(program)
                 )
             })?,
     };
@@ -261,7 +264,7 @@ pub async fn run_password_command(
             wipe(out);
             return Err(PasswordCommandError::Failed {
                 status: status.to_string(),
-                stderr: first_stderr_line(&err.unwrap_or_default()),
+                stderr: first_stderr_line(&err.unwrap_or_default(), args),
             });
         }
         to_secret(out)
@@ -337,12 +340,15 @@ fn to_secret(mut out: Vec<u8>) -> Result<Secret, PasswordCommandError> {
     })
 }
 
-/// The first stderr line with control characters removed, trimmed and capped
-/// at [`MAX_STDERR_CHARS`] characters; `None` when nothing is left.
-fn first_stderr_line(bytes: &[u8]) -> Option<String> {
+/// The first stderr line with control characters removed, `args` masked,
+/// trimmed and capped at [`MAX_STDERR_CHARS`] characters; `None` when nothing
+/// is left.
+fn first_stderr_line(bytes: &[u8], args: &[String]) -> Option<String> {
     let text = String::from_utf8_lossy(bytes);
     let line = text.lines().next()?;
     let cleaned: String = line.chars().filter(|c| !c.is_control()).collect();
+    // Before the cap, which could cut an argument in two.
+    let cleaned = mask_arguments(&cleaned, args);
     let cleaned: String = cleaned.trim().chars().take(MAX_STDERR_CHARS).collect();
     (!cleaned.is_empty()).then_some(cleaned)
 }
@@ -846,9 +852,12 @@ mod tests {
 
     #[test]
     fn first_stderr_line_handles_crlf_and_blank() {
-        assert_eq!(first_stderr_line(b"oops\r\nmore"), Some("oops".to_string()));
-        assert_eq!(first_stderr_line(b"   \n"), None);
-        assert_eq!(first_stderr_line(b""), None);
+        assert_eq!(
+            first_stderr_line(b"oops\r\nmore", &[]),
+            Some("oops".to_string())
+        );
+        assert_eq!(first_stderr_line(b"   \n", &[]), None);
+        assert_eq!(first_stderr_line(b"", &[]), None);
     }
 
     #[cfg(unix)]
