@@ -1,5 +1,19 @@
 # Changelog
 
+## [Unreleased]
+
+Refreshes dependencies. No tools were added or removed.
+
+### Changed
+- `STALWART_MCP_*` values are now always trimmed. Before, whitespace around a value stayed in some cases, for example when an unquoted value contained a comma, bracket or brace. If `STALWART_MCP_AUTH_SECRET` is such a value (say, with a trailing line break), tokens signed with the untrimmed secret stop working and must be created again. Whitespace inside double quotes is kept.
+- Error messages for an invalid config name the key in a new format, for example `for key "auth" > "secret"`, and give the source on a separate line.
+- The config file may use TOML 1.1 syntax, such as an inline table that spans several lines.
+
+### Dependencies
+- `figment` 0.10 to 0.11. This removes 10 crates from the lockfile, including `pear` and second copies of `toml_edit` and `winnow`.
+- `rpassword` 7 to 8. The password prompt behaves as before.
+- Lockfile refresh, including `rmcp` 3.17.1, `tokio` 1.55.1, `thiserror` 2.0.27, `syn` 3.0.12, `data-encoding` 2.12.0, `bitflags` 2.13.3 and `proc-macro2` 1.0.113.
+
 ## [1.4.0-1] - 2026-12-28
 
 Targets Stalwart 1.4.0. No tools were added or removed.
