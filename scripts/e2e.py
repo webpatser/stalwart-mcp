@@ -1098,7 +1098,7 @@ def leftovers(s, ctx, jm):
 # ---------------------------------------------------------------- account CLI
 
 ACCOUNT_KEYS = {"config", "default_account", "accounts"}
-ACCOUNT_ENTRY_KEYS = {"name", "url", "username", "default", "password_source"}
+ACCOUNT_ENTRY_KEYS = {"name", "url", "username", "auth_method", "default", "password_source"}
 
 
 def account_cli(cfg, *args, timeout=60):
