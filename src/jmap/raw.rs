@@ -18,7 +18,7 @@ const CALL_ID: &str = "c0";
 /// Largest JMAP response body read into memory (8 MB).
 pub const MAX_RESPONSE_BYTES: usize = 8 * 1024 * 1024;
 
-/// Shares the account's JMAP API URL and Basic-auth headers.
+/// Shares the account's JMAP API URL and its Basic or Bearer credentials.
 #[derive(Clone)]
 pub struct RawJmap {
     http: reqwest::Client,

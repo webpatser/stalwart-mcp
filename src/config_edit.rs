@@ -13,8 +13,10 @@
 
 use crate::config::{AppConfig, AuthMethod, DEFAULT_PASSWORD_ENV};
 use crate::error::AppError;
+use crate::redact::{self, ShownCommand, shown_env_var, shown_url};
 use figment::Figment;
 use figment::providers::{Format, Toml};
+use std::fmt;
 use std::fs::{self, File, OpenOptions};
 use std::io::{ErrorKind, Read, Write};
 use std::path::{Path, PathBuf};
@@ -22,7 +24,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use toml_edit::{Array, ArrayOfTables, DocumentMut, Item, Table, TableLike, Value};
 
 /// How an account's password is configured.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub enum PasswordSetting {
     /// Neither `password_env` nor `password_command`: the password is read from
     /// [`DEFAULT_PASSWORD_ENV`].
@@ -44,8 +46,19 @@ impl PasswordSetting {
     }
 }
 
-/// One account as written in the config file. Holds no secret.
-#[derive(Debug, Clone, PartialEq, Eq)]
+impl fmt::Debug for PasswordSetting {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::DefaultEnv => f.write_str("DefaultEnv"),
+            Self::Env(var) => f.debug_tuple("Env").field(&shown_env_var(var)).finish(),
+            Self::Command(argv) => f.debug_tuple("Command").field(&ShownCommand(argv)).finish(),
+        }
+    }
+}
+
+/// One account as written in the config file. The URL and the command
+/// arguments may contain a secret, so `Debug` leaves those parts out.
+#[derive(Clone, PartialEq, Eq)]
 pub struct AccountEntry {
     pub name: String,
     pub url: String,
@@ -54,8 +67,20 @@ pub struct AccountEntry {
     pub password: PasswordSetting,
 }
 
+impl fmt::Debug for AccountEntry {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("AccountEntry")
+            .field("name", &self.name)
+            .field("url", &shown_url(&self.url))
+            .field("username", &self.username)
+            .field("auth_method", &self.auth_method)
+            .field("password", &self.password)
+            .finish()
+    }
+}
+
 /// The fields to change on an existing account; `None` leaves a field as is.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Clone, Default, PartialEq, Eq)]
 pub struct AccountUpdate {
     /// New name (rename). A `default_account` naming the old name follows.
     pub name: Option<String>,
@@ -63,6 +88,18 @@ pub struct AccountUpdate {
     pub username: Option<String>,
     pub auth_method: Option<AuthMethod>,
     pub password: Option<PasswordSetting>,
+}
+
+impl fmt::Debug for AccountUpdate {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("AccountUpdate")
+            .field("name", &self.name)
+            .field("url", &self.url.as_deref().map(shown_url))
+            .field("username", &self.username)
+            .field("auth_method", &self.auth_method)
+            .field("password", &self.password)
+            .finish()
+    }
 }
 
 /// What [`ConfigDocument::remove_account`] did to `default_account`.
@@ -78,7 +115,6 @@ pub enum DefaultAccountChange {
 }
 
 /// The config file as an editable document.
-#[derive(Debug)]
 pub struct ConfigDocument {
     /// The path given by the caller.
     path: PathBuf,
@@ -92,6 +128,16 @@ pub struct ConfigDocument {
     mode: Option<u32>,
     #[cfg(not(unix))]
     permissions: Option<fs::Permissions>,
+}
+
+/// Shows the paths only, not the content of the file.
+impl fmt::Debug for ConfigDocument {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ConfigDocument")
+            .field("path", &self.path)
+            .field("target", &self.target)
+            .finish_non_exhaustive()
+    }
 }
 
 const ACCOUNTS: &str = "accounts";
@@ -121,9 +167,7 @@ impl ConfigDocument {
             Err(e) => return Err(AppError::Config(format!("Cannot open {shown}: {e}"))),
         };
         let doc = match &original {
-            Some(content) => content
-                .parse::<DocumentMut>()
-                .map_err(|e| AppError::Config(format!("Cannot parse {shown}: {e}")))?,
+            Some(content) => redact::parse_toml(content, shown)?.into_mut(),
             None => DocumentMut::new(),
         };
         Ok(Self {
@@ -401,9 +445,16 @@ impl ConfigDocument {
 
     /// The rendered config must parse and pass the load-time account checks.
     fn check_loadable(&self, rendered: &str) -> Result<(), AppError> {
+        let source = format!("the edited {}", self.path.display());
+        let document = redact::parse_toml(rendered, &source)?;
         let config: AppConfig = Figment::from(Toml::string(rendered))
             .extract()
-            .map_err(|e| AppError::Config(format!("Edited config would not load: {e}")))?;
+            .map_err(|e| {
+                AppError::Config(format!(
+                    "Edited config would not load: {}",
+                    redact::extract_error(e, &document, &source)
+                ))
+            })?;
         config
             .validate_accounts()
             .map_err(|e| AppError::Config(format!("Edited config would not load: {e}")))

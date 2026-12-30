@@ -25,6 +25,7 @@ use crate::config::{AccountConfig, AppConfig, AuthMethod, DEFAULT_PASSWORD_ENV};
 use crate::config_edit::{
     AccountEntry, AccountUpdate, ConfigDocument, DefaultAccountChange, PasswordSetting,
 };
+use crate::redact::{ShownCommand, shown_env_var, shown_program, shown_url};
 use crate::secret::{
     DEFAULT_COMMAND_TIMEOUT, Secret, program_permission_warnings, resolve_program,
     run_password_command,
@@ -89,7 +90,7 @@ impl SourceKind {
 }
 
 /// Password source flags shared by `add` and `edit`.
-#[derive(Debug, Args, Default)]
+#[derive(Args, Default)]
 pub struct SourceArgs {
     /// Password source (inferred from the other password flags when omitted)
     #[arg(long, value_enum)]
@@ -131,6 +132,24 @@ pub struct SourceArgs {
     /// Keychain service name; only for tests and the live check
     #[arg(long, hide = true, value_name = "SERVICE")]
     pub keychain_service: Option<String>,
+}
+
+impl fmt::Debug for SourceArgs {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("SourceArgs")
+            .field("password_source", &self.password_source)
+            .field(
+                "password_env",
+                &self.password_env.as_deref().map(shown_env_var),
+            )
+            .field("password_command", &ShownCommand(&self.password_command))
+            .field("op_reference", &self.op_reference)
+            .field("op_vault", &self.op_vault)
+            .field("password_stdin", &self.password_stdin)
+            .field("force", &self.force)
+            .field("keychain_service", &self.keychain_service)
+            .finish()
+    }
 }
 
 #[derive(Debug, Args)]
@@ -300,7 +319,6 @@ fn with_keychain_service(
 }
 
 /// A password source picked for an account, before anything is stored.
-#[derive(Debug)]
 pub enum ChosenSource {
     /// Read from this environment variable.
     Env(String),
@@ -324,6 +342,31 @@ pub enum ChosenSource {
         /// Overwrite an existing item (`--force`).
         force: bool,
     },
+}
+
+impl fmt::Debug for ChosenSource {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Env(var) => f.debug_tuple("Env").field(&shown_env_var(var)).finish(),
+            Self::Command(argv) => f.debug_tuple("Command").field(&ShownCommand(argv)).finish(),
+            Self::OnePasswordItem(argv) => f
+                .debug_tuple("OnePasswordItem")
+                .field(&ShownCommand(argv))
+                .finish(),
+            Self::OnePasswordNew { account, vault, .. } => f
+                .debug_struct("OnePasswordNew")
+                .field("account", account)
+                .field("vault", vault)
+                .finish_non_exhaustive(),
+            Self::Keychain {
+                keychain, force, ..
+            } => f
+                .debug_struct("Keychain")
+                .field("keychain", keychain)
+                .field("force", force)
+                .finish_non_exhaustive(),
+        }
+    }
 }
 
 /// A secret this run wrote into a store (1Password, Keychain), kept so a later
@@ -404,8 +447,9 @@ impl ChosenSource {
         match self {
             Self::Env(var) => std::env::var(var).map(Secret::new).map_err(|_| {
                 CliError::Failed(format!(
-                    "environment variable '{var}' is not set (or not valid UTF-8); set it, or \
-                     pass --no-verify to write the account without checking it"
+                    "environment variable '{}' is not set (or not valid UTF-8); set it, or \
+                     pass --no-verify to write the account without checking it",
+                    shown_env_var(var)
                 ))
             }),
             Self::Command(argv) | Self::OnePasswordItem(argv) => {
@@ -943,12 +987,12 @@ pub fn validate_account_name(name: &str) -> Result<(), CliError> {
 }
 
 fn validate_url(url: &str) -> Result<(), CliError> {
-    let parsed =
-        url::Url::parse(url).map_err(|e| CliError::Usage(format!("invalid --url '{url}': {e}")))?;
+    let invalid = |why: &dyn fmt::Display| {
+        CliError::Usage(format!("invalid --url '{}': {why}", shown_url(url)))
+    };
+    let parsed = url::Url::parse(url).map_err(|e| invalid(&e))?;
     if !matches!(parsed.scheme(), "http" | "https") || parsed.host_str().is_none() {
-        return Err(CliError::Usage(format!(
-            "invalid --url '{url}': expected http(s)://host"
-        )));
+        return Err(invalid(&"expected http(s)://host"));
     }
     Ok(())
 }
@@ -969,9 +1013,12 @@ fn validate_env_name(var: &str) -> Result<(), CliError> {
     if valid {
         Ok(())
     } else {
-        Err(CliError::Usage(format!(
-            "invalid --password-env '{var}': use letters, digits and '_', not starting with a digit"
-        )))
+        // The value is not shown: it may be the password itself.
+        Err(CliError::Usage(
+            "invalid --password-env: give the name of a variable (letters, digits and '_', not \
+             starting with a digit)"
+                .into(),
+        ))
     }
 }
 
@@ -1045,7 +1092,8 @@ async fn verify(
     writeln!(
         out,
         "Checking the credentials of '{}' at {} ...",
-        account.name, account.url
+        account.name,
+        shown_url(&account.url)
     )?;
     verifier.verify(account, password).await.map_err(|e| {
         CliError::Failed(format!(
@@ -1677,22 +1725,21 @@ impl SourceDescription {
             PasswordSetting::DefaultEnv => Self::Env(DEFAULT_PASSWORD_ENV.into()),
             PasswordSetting::Env(var) => Self::Env(var.clone()),
             PasswordSetting::Command(argv) => {
-                let program = argv
-                    .first()
-                    .map(|p| {
-                        Path::new(p)
-                            .file_name()
-                            .map(|n| n.to_string_lossy().into_owned())
-                            .unwrap_or_else(|| p.clone())
-                    })
-                    .unwrap_or_default();
+                let file_name = |program: &str| {
+                    Path::new(program)
+                        .file_name()
+                        .map(|n| n.to_string_lossy().into_owned())
+                        .unwrap_or_else(|| program.to_string())
+                };
+                let path = argv.first().map(String::as_str).unwrap_or_default();
+                let program = file_name(path);
                 let action = argv.get(1).map(String::as_str);
                 // The stored path ends in `op.exe` on Windows.
                 let tool = program.strip_suffix(EXE_SUFFIX).unwrap_or(&program);
                 match (tool, action) {
                     ("op", Some("read")) => Self::OnePassword,
                     ("security", Some("find-generic-password")) => Self::Keychain,
-                    _ => Self::Command(program),
+                    _ => Self::Command(file_name(&shown_program(path))),
                 }
             }
         }
@@ -1739,7 +1786,7 @@ fn list(path: &Path, json: bool, out: &mut impl Write) -> Result<(), CliError> {
             .map(|a| {
                 serde_json::json!({
                     "name": a.name,
-                    "url": a.url,
+                    "url": shown_url(&a.url),
                     "username": a.username,
                     "auth_method": a.auth_method,
                     "default": default == Some(a.name.as_str()),
@@ -1770,7 +1817,7 @@ fn list(path: &Path, json: bool, out: &mut impl Write) -> Result<(), CliError> {
         .map(|a| {
             [
                 a.name.clone(),
-                a.url.clone(),
+                shown_url(&a.url),
                 a.username.clone(),
                 match a.auth_method {
                     AuthMethod::Basic => SourceDescription::of(&a.password).to_string(),

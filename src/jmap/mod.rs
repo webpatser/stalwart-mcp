@@ -53,6 +53,34 @@ pub(crate) fn api_http_client(headers: HeaderMap) -> Result<reqwest::Client, App
         .map_err(|e| AppError::JmapConnection(format!("Failed to build JMAP HTTP client: {e}")))
 }
 
+/// Longest part of a server-sent username shown in a warning.
+const MAX_SHOWN_USERNAME_CHARS: usize = 200;
+
+/// The warning for a bearer token that belongs to another user than the
+/// configured `username`. Not an error: an alias or login name can differ
+/// legitimately. With Basic the username is part of the login, so it is not
+/// compared; an empty session username means the server names no user.
+///
+/// The session username is untrusted: it is capped, and `{:?}` escapes control
+/// characters.
+fn username_mismatch(config: &AccountConfig, session_username: &str) -> Option<String> {
+    if config.auth_method != AuthMethod::Bearer
+        || session_username.is_empty()
+        || session_username.to_lowercase() == config.username.to_lowercase()
+    {
+        return None;
+    }
+    let shown: String = session_username
+        .chars()
+        .take(MAX_SHOWN_USERNAME_CHARS)
+        .collect();
+    Some(format!(
+        "Account '{}': the bearer token belongs to {shown:?}, but the configured username is {:?}; \
+         check that this is the intended mailbox",
+        config.name, config.username
+    ))
+}
+
 impl JmapClient {
     /// Resolve the account's password or bearer token (environment variable or
     /// `password_command`) and connect.
@@ -99,10 +127,13 @@ impl JmapClient {
 
         tracing::info!(
             name = %config.name,
-            url = %config.url,
+            url = %crate::redact::shown_url(&config.url),
             account_id = %account_id,
             "Connected to Stalwart via JMAP"
         );
+        if let Some(warning) = username_mismatch(config, &username) {
+            tracing::warn!("{warning}");
+        }
 
         Ok(Self {
             client,
@@ -128,8 +159,8 @@ impl JmapClient {
     }
 
     /// Build a Stalwart spam-filter client that shares this account's JMAP
-    /// endpoint and Basic-auth credentials. Used by the `spam_train` tool to
-    /// call `x:SpamTrainingSample/set` (Stalwart 1.1+).
+    /// endpoint and its Basic or Bearer credentials. Used by the `spam_train`
+    /// tool to call `x:SpamTrainingSample/set` (Stalwart 1.1+).
     ///
     /// Shares the HTTP client built at connect time (no redirects followed).
     pub fn spam_filter(&self) -> Result<SpamFilterClient, AppError> {
@@ -141,9 +172,9 @@ impl JmapClient {
     }
 
     /// Build an untyped JMAP caller that shares this account's API URL and
-    /// Basic-auth credentials. Used for masked email, vacation response, quota
-    /// and identity calls. Shares the HTTP client built at connect time (no
-    /// redirects followed).
+    /// its Basic or Bearer credentials. Used for masked email, vacation
+    /// response, quota and identity calls. Shares the HTTP client built at
+    /// connect time (no redirects followed).
     pub fn raw(&self) -> Result<RawJmap, AppError> {
         Ok(RawJmap::new(
             self.api_http.clone(),
@@ -311,5 +342,47 @@ impl AccountManager {
 
     pub fn default_name(&self) -> &str {
         &self.default
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn account(auth_method: AuthMethod) -> AccountConfig {
+        AccountConfig {
+            name: "work".into(),
+            url: "https://mail.example.com".into(),
+            username: "user@example.com".into(),
+            auth_method,
+            from: None,
+            password_env: None,
+            password_command: None,
+        }
+    }
+
+    #[test]
+    fn only_a_bearer_token_of_another_user_warns() {
+        let bearer = account(AuthMethod::Bearer);
+        let warning = username_mismatch(&bearer, "other@example.com").expect("warns");
+        for part in ["'work'", "\"other@example.com\"", "\"user@example.com\""] {
+            assert!(warning.contains(part), "'{part}' missing: {warning}");
+        }
+        for same in ["user@example.com", "User@EXAMPLE.com", ""] {
+            assert_eq!(username_mismatch(&bearer, same), None, "{same:?}");
+        }
+        let basic = account(AuthMethod::Basic);
+        assert_eq!(username_mismatch(&basic, "other@example.com"), None);
+    }
+
+    #[test]
+    fn a_session_username_is_escaped_and_capped() {
+        let hostile = format!("x\n\u{1b}[31m\u{202e}{}", "y".repeat(5000));
+        let warning = username_mismatch(&account(AuthMethod::Bearer), &hostile).expect("warns");
+        assert!(
+            !warning.contains(['\n', '\u{1b}', '\u{202e}']),
+            "{warning:?}"
+        );
+        assert!(warning.chars().count() < 500, "{warning}");
     }
 }
