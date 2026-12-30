@@ -102,6 +102,7 @@ CI has run the integration tests and the end-to-end script against a throwaway s
 
 | Release | Stalwart | Coverage |
 |---------|----------|----------|
+| `1.4.0-2` | 1.4.0 | Unit, integration (18) and end-to-end (107 checks) tests in CI against a throwaway server. Bearer authentication: unit tests and a loopback stub, plus a read-only check by its contributor on Stalwart 1.3.2. |
 | `1.4.0-1` | 1.4.0 | Unit, integration (18) and end-to-end (107 checks) tests in CI against a throwaway server. |
 | `1.3.2-1` | 1.3.2 | Unit, integration (18) and end-to-end (107 checks) tests in CI against a throwaway server. |
 | `1.3.1-3` | 1.3.1 | Unit, integration (18) and end-to-end (107 checks) tests in CI against a throwaway server. |

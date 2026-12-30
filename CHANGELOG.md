@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [1.4.0-2] - 2026-12-30
+
 Adds bearer authentication for JMAP, keeps secrets out of errors and logs, and refreshes dependencies. No tools were added or removed.
 
 ### Added
