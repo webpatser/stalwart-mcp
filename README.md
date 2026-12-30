@@ -94,7 +94,7 @@ Every change is tested in CI against Stalwart 1.4.0 (unit, integration and end-t
 
 Releases are numbered `<stalwart version>-<mcp revision>`. The first three numbers are the Stalwart Mail Server release the build was tested against; the number after the hyphen counts MCP-only releases on that Stalwart version. For example, `1.0.3-2` follows `1.0.3-1` on the same Stalwart, and `1.0.4-1` follows when Stalwart's API changes in 1.0.4. (Cargo requires three-part semver, hence `1.0.3-1` rather than `1.0.3.1`.) Releases before `1.0.3-1` (0.1.x, 0.2.0) keep their old numbers.
 
-Git tags follow the same scheme with a `v` prefix, `v<stalwart version>-<n>`; this release is `v1.4.0-1`.
+Git tags follow the same scheme with a `v` prefix, `v<stalwart version>-<n>`; this release is `v1.4.0-2`.
 
 To pick a build for your server, take the newest tag whose first three numbers are at or below your Stalwart version.
 
@@ -115,6 +115,7 @@ To pick a build for your server, take the newest tag whose first three numbers a
 | `1.3.1-3`    | 1.3.1    |
 | `1.3.2-1`    | 1.3.2    |
 | `1.4.0-1`    | 1.4.0    |
+| `1.4.0-2`    | 1.4.0    |
 
 Per-release test coverage is in [docs/TESTING.md](docs/TESTING.md#coverage-history).
 
@@ -153,7 +154,7 @@ The [latest release](https://github.com/webpatser/stalwart-mcp/releases/latest) 
 Download the archive for your platform and `SHA256SUMS`, here for Apple Silicon:
 
 ```bash
-VERSION=1.4.0-1
+VERSION=1.4.0-2
 TARGET=aarch64-apple-darwin
 BASE="https://github.com/webpatser/stalwart-mcp/releases/download/v$VERSION"
 curl -fLO "$BASE/stalwart-mcp-$VERSION-$TARGET.tar.gz"
