@@ -38,6 +38,7 @@ fn test_config() -> Option<AccountConfig> {
         url,
         username,
         from: None,
+        auth_method: Default::default(),
         password_env: Some("STALWART_PASSWORD".to_string()),
         password_command: None,
     })

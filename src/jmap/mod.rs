@@ -9,10 +9,10 @@ pub mod spam_filter;
 pub mod spam_samples;
 pub mod thread;
 
-use crate::config::AccountConfig;
+use crate::config::{AccountConfig, AuthMethod};
 use crate::error::AppError;
 use crate::secret::Secret;
-use jmap_client::client::Client;
+use jmap_client::client::{Client, Credentials};
 use reqwest::header::{AUTHORIZATION, HeaderMap};
 use reqwest::redirect::Policy;
 use std::collections::HashMap;
@@ -54,14 +54,14 @@ pub(crate) fn api_http_client(headers: HeaderMap) -> Result<reqwest::Client, App
 }
 
 impl JmapClient {
-    /// Resolve the account's password (environment variable or
+    /// Resolve the account's password or bearer token (environment variable or
     /// `password_command`) and connect.
     pub async fn connect(config: &AccountConfig) -> Result<Self, AppError> {
         let password = config.resolve_password().await?;
         Self::connect_with_password(config, &password).await
     }
 
-    /// Connect with a password the caller already holds (for example one typed
+    /// Connect with a password or bearer token the caller already holds (for example one typed
     /// in by `account add`, verified before it is stored anywhere).
     pub async fn connect_with_password(
         config: &AccountConfig,
@@ -74,8 +74,20 @@ impl JmapClient {
             .ok_or_else(|| AppError::JmapConnection("No host in URL".into()))?
             .to_string();
 
+        let credentials = match config.auth_method {
+            AuthMethod::Basic => Credentials::basic(&config.username, password.expose()),
+            AuthMethod::Bearer => {
+                let token = password.expose();
+                // jmap-client unwraps HeaderValue construction. Reject malformed
+                // input here without ever including the secret in the error.
+                if token.is_empty() || !token.bytes().all(|b| b.is_ascii_graphic()) {
+                    return Err(AppError::Config("Invalid JMAP bearer token".into()));
+                }
+                Credentials::bearer(token)
+            }
+        };
         let client = Client::new()
-            .credentials((config.username.as_str(), password.expose()))
+            .credentials(credentials)
             .follow_redirects([host])
             .connect(&config.url)
             .await

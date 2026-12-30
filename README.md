@@ -261,6 +261,25 @@ password_env = "STALWART_PASSWORD_WORK"
 
 `mail_send` and `mail_draft` send as the account's identity whose address matches `username`, or the first identity when none matches. Set `from = "address"` on an account to send as that identity instead: the address must match one of the account's identities exactly (case-insensitive; `identity_list` shows them), otherwise sending and drafting are refused with an error naming the address, with no fallback. `from` can only be set by editing the file: `account add` and `account edit` keep an existing `from` but have no flag for it.
 
+### JMAP bearer tokens
+
+Set `auth_method = "bearer"` on an account to send its secret as an HTTP Bearer token. Existing accounts default to `"basic"`. This setting only affects outbound JMAP requests. The MCP server's own HTTP authentication is separate.
+
+For example, to read an existing Stalwart API key from macOS Keychain:
+
+```toml
+[[accounts]]
+name = "work"
+url = "https://mail.example.org"
+username = "you@example.org"
+auth_method = "bearer"
+password_command = ["/usr/bin/security", "find-generic-password", "-s", "stalwart-mcp", "-a", "work", "-w"]
+```
+
+Or run `stalwart-mcp account add --name work --url https://mail.example.org --username you@example.org --auth-method bearer --password-source keychain` and enter the raw token at the password prompt. Use HTTPS and a key scoped to the intended mailbox and operations. The token determines the authenticated account. The required `username` field is not sent in the Bearer header.
+
+All password sources below also work for tokens. Supply just the token without the `Bearer ` prefix. A command runs at connection time. There is no automatic OAuth refresh or fallback to Basic. Restart the server after rotating a token.
+
 ### Passwords
 
 Each account takes its password from one of two keys, never both:
@@ -507,6 +526,7 @@ stalwart-mcp account add            Add an account (checks the credentials first
     --name <NAME>                   Account name: letters, digits, - and _, at most 64
     --url <URL>                     JMAP server URL, e.g. https://mail.example.com
     --username <USER>               Login username
+    --auth-method <METHOD>          JMAP authentication: basic (default) or bearer
     --default                       Make it the default account (the first account always is)
     --password-source <SOURCE>      1password, keychain (macOS), env or command; inferred
                                     from the flags below, asked for on a terminal
@@ -543,7 +563,7 @@ Global options:
     -c, --config <PATH>             Path to config file
 ```
 
-The `account` commands need no existing config: `account add` creates the file (mode 0600, directory 0700) and keeps comments and unknown keys when it edits one. A value missing from the flags is asked for when stdin is a terminal; otherwise the error names the flag, and confirmations need `--yes`. `add` and `edit` check the credentials against the server before anything is written (when the URL, username or password source changes), then store the password (1Password, Keychain), write the config and read the password from the stored source once more as a final check. When a step after storing fails, the 1Password or Keychain item this run created is deleted again; if that fails too, the error names the item to delete by hand. Passwords are never shown, never passed on a command line (they reach `op` and `security` on stdin), and `list` shows only the program name of a password command, not its arguments.
+The `account` commands need no existing config: `account add` creates the file (mode 0600, directory 0700) and keeps comments and unknown keys when it edits one. A value missing from the flags is asked for when stdin is a terminal; otherwise the error names the flag, and confirmations need `--yes`. `add` and `edit` check the credentials against the server before anything is written (when the URL, username, authentication method or password source changes), then store the password (1Password, Keychain), write the config and read the password from the stored source once more as a final check. When a step after storing fails, the 1Password or Keychain item this run created is deleted again; if that fails too, the error names the item to delete by hand. Passwords are never shown, never passed on a command line (they reach `op` and `security` on stdin), and `list` shows only the program name of a password command, not its arguments.
 
 ## Development
 

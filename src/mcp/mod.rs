@@ -256,6 +256,7 @@ pub(crate) mod test_support {
             url: base,
             username: "test".into(),
             from: None,
+            auth_method: Default::default(),
             password_env: None,
             password_command: Some(echo.map(String::from).to_vec()),
         };

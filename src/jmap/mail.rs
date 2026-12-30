@@ -2382,6 +2382,7 @@ mod optional_html_fixture_tests {
             url: url.into(),
             username: "test".into(),
             from: None,
+            auth_method: Default::default(),
             password_env: None,
             password_command: None,
         }
@@ -2455,6 +2456,34 @@ mod optional_html_fixture_tests {
             created["htmlBody"],
             json!([{"partId": "2", "type": "text/html"}])
         );
+    }
+
+    #[tokio::test]
+    async fn jmap_auth_uses_the_selected_scheme() {
+        let fixture = Fixture::start();
+        let mut config = fixture_config(&fixture.url);
+        let basic = connect_fixture(&config).await;
+        assert!(
+            basic.client.headers()["authorization"]
+                .to_str()
+                .unwrap()
+                .starts_with("Basic ")
+        );
+        config.auth_method = crate::config::AuthMethod::Bearer;
+        let bearer = connect_fixture(&config).await;
+        assert_eq!(
+            bearer.client.headers()["authorization"],
+            "Bearer fixture-password"
+        );
+        let headers = crate::jmap::api_headers(bearer.client.headers());
+        assert!(headers["authorization"].is_sensitive());
+        for invalid in ["", "Bearer token", "secret\r\nInjected: value"] {
+            let result =
+                JmapClient::connect_with_password(&config, &Secret::new(invalid.into())).await;
+            assert!(
+                matches!(result, Err(crate::error::AppError::Config(msg)) if msg == "Invalid JMAP bearer token")
+            );
+        }
     }
 
     #[tokio::test]
@@ -2866,6 +2895,7 @@ mod exact_from_fixture_tests {
             url: url.into(),
             username: username.into(),
             from: from.map(str::to_string),
+            auth_method: Default::default(),
             password_env: None,
             password_command: None,
         }
